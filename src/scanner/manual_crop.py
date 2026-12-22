@@ -1,11 +1,11 @@
 from utils.safe_output import images, read_frame, save_image
+from . import geometry
 import cv2
 import numpy as np
-import random
 from pathlib import Path
-from typing import List, Tuple, Optional, Dict
+from typing import List, Tuple, Optional
 from scanner.calibration import CalibrationConfig
-from scanner.image_processor import CalibratedImageProcessor
+from scanner.image_processor import CalibratedImageProcessor, ProcessingConfig
 
 class ManualCropConfig:
     """Конфигурация для ручной обрезки с обучением на основе предыдущих обрезок"""
@@ -55,6 +55,7 @@ class ManualCropManager:
     """Менеджер для ручной обрезки с интерактивными точками"""
     
     def __init__(self, manual_crop_config: ManualCropConfig, calibration_config: Optional[CalibrationConfig] = None, calibration_manager=None):
+        self._hint_processor = None
         self.config = manual_crop_config
         self.calibration_config = calibration_config
         self.calibration_manager = calibration_manager  # Менеджер калибровки для работы с ячейками
@@ -506,62 +507,8 @@ class ManualCropManager:
         if self.current_image is None or len(self.current_points) != 4:
             return None
         
-        # Используем функцию из image_processor для обрезки
-        processor = CalibratedImageProcessor(None, self.calibration_config) if self.calibration_config else None
-        
-        if processor:
-            points_array = np.array(self.current_points, dtype=np.float32)
-            result = processor.rectangular_crop(self.current_image, points_array)
-        else:
-            # Простая обрезка без калибровки
-            result = self._simple_rectangular_crop(self.current_image, self.current_points)
-        
-        return result
-    
-    def _simple_rectangular_crop(self, image: np.ndarray, pts: List[Tuple[int, int]]) -> np.ndarray:
-        """Простая обрезка по прямоугольнику с отступами (одинаково с автоматической обработкой)"""
-        h, w = image.shape[:2]
-        
-        # Находим ограничивающий прямоугольник
-        x_coords = [pt[0] for pt in pts]
-        y_coords = [pt[1] for pt in pts]
-        
-        x_min = int(min(x_coords))
-        x_max = int(max(x_coords))
-        y_min = int(min(y_coords))
-        y_max = int(max(y_coords))
-        
-        # Вычисляем размеры
-        width = x_max - x_min
-        height = y_max - y_min
-        
-        # Вычисляем отступ (2% от размера или минимум 15 пикселей)
-        margin_ratio = 0.02 if height / width > 2.0 else 0.015  # Больше отступ для вертикальных документов
-        margin_x = max(15, int(width * margin_ratio))
-        margin_y = max(15, int(height * margin_ratio))
-        
-        # Применяем отступы
-        x_min = max(0, x_min - margin_x)
-        y_min = max(0, y_min - margin_y)
-        x_max = min(w, x_max + margin_x)
-        y_max = min(h, y_max + margin_y)
-        
-        # Обрезаем изображение
-        cropped = image[y_min:y_max, x_min:x_max]
-        
-        return cropped
-    
-    def _order_points(self, pts: np.ndarray) -> np.ndarray:
-        """Упорядочивает точки: top-left, top-right, bottom-right, bottom-left"""
-        rect = np.zeros((4, 2), dtype="float32")
-        s = pts.sum(axis=1)
-        rect[0] = pts[np.argmin(s)]  # top-left
-        rect[2] = pts[np.argmax(s)]  # bottom-right
-        diff = np.diff(pts, axis=1)
-        rect[1] = pts[np.argmin(diff)]  # top-right
-        rect[3] = pts[np.argmax(diff)]  # bottom-left
-        return rect
-    
+        return geometry.rectangular_crop(self.current_image, self.current_points)
+
     def save_crop(self, output_path: str, jpeg_quality: int = 85, overwrite=False) -> bool:
         self.last_error = self.save_warning = None
         if self.current_path is None or len(self.current_points) != 4:
@@ -637,67 +584,18 @@ class ManualCropManager:
         
         print("🔍 Анализ изображения для подсказки обрезки...")
         
-        # Всегда используем алгоритм из автоматической обработки
         try:
-            from scanner.image_processor import ProcessingConfig
-            processing_config = ProcessingConfig()
-            
-            # Создаем процессор с калибровкой (если есть) или без неё
-            processor = CalibratedImageProcessor(processing_config, self.calibration_config)
-            
-            contour = None
-            
-            # Если калибровка есть - используем полный алгоритм
+            if self._hint_processor is None:
+                self._hint_processor = CalibratedImageProcessor(ProcessingConfig(), self.calibration_config)
+            processor = self._hint_processor
             if self.calibration_config and self.calibration_config.calibrated:
-                print("   Используем алгоритм автоматической обработки с калибровкой...")
+                processor.calibration_config = self.calibration_config
                 contour = processor.find_document_auto(self.current_image)
-            
-            # Если не нашли или калибровки нет - пробуем все методы вручную
-            if contour is None:
-                print("   Пробуем все методы алгоритма автоматической обработки...")
-                
-                # Метод 0: Светлый документ на темном фоне
-                if self.calibration_config and self.calibration_config.calibrated:
-                    contour = processor._find_light_on_dark(self.current_image)
-                    if contour is not None:
-                        print("   ✅ Найден как светлый документ на темном фоне")
-                
-                # Метод 0.5: Края документа
-                if contour is None and self.calibration_config and self.calibration_config.calibrated:
-                    contour = processor._find_document_edges(self.current_image)
-                    if contour is not None:
-                        print("   ✅ Найден по краям документа")
-                
-                # Метод 1: Поиск по краям
-                if contour is None and self.calibration_config and self.calibration_config.calibrated:
-                    contour = processor._find_by_edges(self.current_image)
-                    if contour is not None:
-                        print("   ✅ Найден по краям")
-                
-                # Метод 2: Поиск по цвету
-                if contour is None and self.calibration_config and self.calibration_config.calibrated:
-                    contour = processor._find_by_color(self.current_image)
-                    if contour is not None:
-                        print("   ✅ Найден по цвету")
-                
-                # Метод 3: Поиск по текстуре
-                if contour is None and self.calibration_config and self.calibration_config.calibrated:
-                    contour = processor._find_by_texture(self.current_image)
-                    if contour is not None:
-                        print("   ✅ Найден по текстуре")
-                
-                # Метод 4: Ослабленные ограничения
-                if contour is None:
-                    contour = processor._find_with_relaxed_constraints(self.current_image)
-                    if contour is not None:
-                        print("   ✅ Найден с ослабленными ограничениями")
-                
-                # Метод 5: Любой большой прямоугольник (работает без калибровки)
+            else:
+                contour = processor._find_with_relaxed_constraints(self.current_image)
                 if contour is None:
                     contour = processor._find_any_large_rectangle(self.current_image)
-                    if contour is not None:
-                        print("   ✅ Найден большой прямоугольный контур")
-            
+
             if contour is not None:
                 # Преобразуем контур в список точек
                 points = contour.reshape(4, 2).tolist()
@@ -720,94 +618,7 @@ class ManualCropManager:
         else:
             print("   ❌ Подсказка недоступна")
         return historical_points
-    
-    def _validate_quadrilateral(self, points: List[Tuple[int, int]], image_area: float) -> bool:
-        """Проверяет что четырехугольник валиден и похож на документ"""
-        if len(points) != 4:
-            return False
-        
-        pts_array = np.array(points, dtype=np.float32)
-        
-        # Проверяем площадь
-        area = cv2.contourArea(pts_array)
-        if area < image_area * 0.1 or area > image_area * 0.95:  # От 10% до 95%
-            return False
-        
-        # Проверяем прямоугольность через минимальный ограничивающий прямоугольник
-        rect = cv2.minAreaRect(pts_array)
-        width, height = rect[1]
-        if min(width, height) < 50:  # Минимальный размер
-            return False
-        
-        # Соотношение сторон должно быть разумным (не слишком вытянутое)
-        aspect_ratio = max(width, height) / min(width, height) if min(width, height) > 0 else 1.0
-        if aspect_ratio > 10.0:  # Слишком вытянутое
-            return False
-        
-        # Проверяем выпуклость
-        hull = cv2.convexHull(pts_array)
-        hull_area = cv2.contourArea(hull)
-        if hull_area > 0:
-            solidity = area / hull_area
-            if solidity < 0.85:  # Должно быть достаточно выпуклым
-                return False
-        
-        # Проверяем углы (должны быть близки к 90 градусам)
-        angles = []
-        for i in range(4):
-            p1 = pts_array[i]
-            p2 = pts_array[(i + 1) % 4]
-            p3 = pts_array[(i + 2) % 4]
-            
-            v1 = p1 - p2
-            v2 = p3 - p2
-            
-            cos_angle = np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2) + 1e-6)
-            cos_angle = np.clip(cos_angle, -1, 1)
-            angle = np.arccos(cos_angle) * 180 / np.pi
-            angles.append(angle)
-        
-        # Среднее отклонение от 90 градусов не должно быть слишком большим
-        avg_deviation = np.mean([abs(a - 90) for a in angles])
-        if avg_deviation > 45:  # Слишком не прямоугольный
-            return False
-        
-        return True
-    
-    def _get_best_corners(self, contour: np.ndarray) -> Optional[np.ndarray]:
-        """Находит 4 лучших угловых точки из контура"""
-        # Сначала пробуем упростить контур
-        for eps_factor in [0.01, 0.02, 0.03, 0.05, 0.08]:
-            epsilon = eps_factor * cv2.arcLength(contour, True)
-            approx = cv2.approxPolyDP(contour, epsilon, True)
-            
-            if len(approx) == 4:
-                return approx
-            elif len(approx) > 4:
-                # Пробуем найти 4 угловые точки
-                hull = cv2.convexHull(contour)
-                if len(hull) >= 4:
-                    hull_pts = hull.reshape(-1, 2).astype(np.float32)
-                    
-                    # Находим центр
-                    center = np.mean(hull_pts, axis=0)
-                    
-                    # Вычисляем углы от центра
-                    angles = []
-                    for pt in hull_pts:
-                        angle = np.arctan2(pt[1] - center[1], pt[0] - center[0])
-                        angles.append((angle, pt))
-                    angles.sort()
-                    
-                    # Берем 4 точки равномерно распределенные по углам
-                    if len(angles) >= 4:
-                        step = len(angles) // 4
-                        selected = [angles[i * step][1] for i in range(4)]
-                        return np.array(selected, dtype=np.int32).reshape(-1, 1, 2)
-        
-        return None
-    
-    
+
     def get_progress(self) -> Tuple[int, int]:
         """Возвращает прогресс обработки"""
         processed = len(self.saved_indices)

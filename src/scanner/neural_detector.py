@@ -3,19 +3,13 @@
 Использует YOLOv8-pose для обнаружения 4 углов документа
 """
 
+from . import geometry
 import cv2
 import numpy as np
 from pathlib import Path
-from typing import Optional, Tuple, List, Dict
+from typing import Optional
 import logging
 
-# Проверяем наличие ultralytics
-try:
-    from ultralytics import YOLO
-    ULTRALYTICS_AVAILABLE = True
-except ImportError:
-    ULTRALYTICS_AVAILABLE = False
-    print("⚠️ ultralytics не установлен. Установите: pip install ultralytics")
 
 class NeuralDocumentDetector:
     """Нейросетевой детектор для поиска документа и его углов"""
@@ -29,6 +23,8 @@ class NeuralDocumentDetector:
             device: 'cpu' или 'cuda'
         """
         self.logger = logging.getLogger(__name__)
+        self.last_error = None
+        self.last_method = None
         self.model = None
         self.device = device
         self.is_available = False
@@ -50,17 +46,16 @@ class NeuralDocumentDetector:
         if model_path and Path(model_path).exists():
             self.load_model(model_path)
         else:
+            self.last_error = "Model file not found"
             self.logger.warning("Модель нейросети не найдена. Будет использоваться эвристический алгоритм.")
             print("⚠️ Модель нейросети не найдена. Будет использоваться эвристический алгоритм.")
             print("   Для обучения модели: python train_neural_detector.py")
     
     def load_model(self, model_path: str):
         """Загружает модель YOLO"""
-        if not ULTRALYTICS_AVAILABLE:
-            self.logger.error("ultralytics не установлен")
-            return False
-        
+        self.last_error = None
         try:
+            from ultralytics import YOLO
             self.model = YOLO(model_path)
             # Перемещаем на нужное устройство
             if self.device == 'cuda':
@@ -70,6 +65,7 @@ class NeuralDocumentDetector:
             print(f"✅ Нейросетевая модель загружена: {model_path}")
             return True
         except Exception as e:
+            self.last_error = str(e)
             self.logger.error(f"Ошибка загрузки модели: {e}")
             self.is_available = False
             return False
@@ -89,6 +85,7 @@ class NeuralDocumentDetector:
         if not self.is_available or self.model is None:
             return None
         
+        self.last_error = self.last_method = None
         try:
             # Инференс модели
             results = self.model(image, verbose=False, conf=conf_threshold)
@@ -107,6 +104,7 @@ class NeuralDocumentDetector:
                         points = keypoints[:4, :2]  # (x, y) для каждого угла
                         # Сортируем точки в правильном порядке
                         ordered_points = self._order_points(points)
+                        self.last_method = "pose"
                         return ordered_points.astype(np.int32)
             
             # Проверяем наличие bounding box (если не нашли keypoints)
@@ -119,32 +117,18 @@ class NeuralDocumentDetector:
                         [x1, y1], [x2, y1],
                         [x2, y2], [x1, y2]
                     ], dtype=np.int32)
+                    self.last_method = "bbox"
                     return points
             
             return None
             
         except Exception as e:
+            self.last_error = str(e)
             self.logger.error(f"Ошибка инференса: {e}")
             return None
     
-    def _order_points(self, pts: np.ndarray) -> np.ndarray:
-        """
-        Упорядочивает точки в порядке: top-left, top-right, bottom-right, bottom-left
-        """
-        rect = np.zeros((4, 2), dtype=np.float32)
-        
-        # Сумма координат: top-left имеет наименьшую сумму
-        s = pts.sum(axis=1)
-        rect[0] = pts[np.argmin(s)]
-        rect[2] = pts[np.argmax(s)]
-        
-        # Разность координат: top-right имеет наименьшую разность
-        diff = np.diff(pts, axis=1)
-        rect[1] = pts[np.argmin(diff)]
-        rect[3] = pts[np.argmax(diff)]
-        
-        return rect
-    
+    _order_points = staticmethod(geometry.order_points)
+
     def detect_with_fallback(self, image: np.ndarray, 
                             fallback_detector=None,
                             conf_threshold: float = 0.5) -> Optional[np.ndarray]:

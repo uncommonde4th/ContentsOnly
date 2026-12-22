@@ -57,7 +57,8 @@ def publish(target, originals, overwrite, write):
 
 def save_image(target, image, quality, originals, overwrite=False):
     def write(temp):
-        if not cv2.imwrite(str(temp), image, [cv2.IMWRITE_JPEG_QUALITY, quality]):
+        params = [cv2.IMWRITE_JPEG_QUALITY, quality] if temp.suffix.lower() in {".jpg", ".jpeg"} else []
+        if not cv2.imwrite(str(temp), image, params):
             raise OSError(f"Не удалось записать изображение: {target}")
 
     publish(target, originals, overwrite, write)

@@ -11,33 +11,13 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-try:
-    import cv2
-except ModuleNotFoundError as exc:
-    if exc.name != "cv2":
-        raise
-    print("OpenCV unavailable: using Pillow test double for image I/O", file=sys.stderr)
-
-    def read(path):
-        try:
-            with Image.open(path) as image:
-                return np.array(image.convert("RGB"))[:, :, ::-1].copy()
-        except OSError:
-            return None
-
-    def write(path, image, params):
-        Image.fromarray(image[:, :, ::-1]).save(path)
-        return True
-
-    cv2 = SimpleNamespace(imread=read, imwrite=write, IMWRITE_JPEG_QUALITY=1)
-
-with patch.dict(sys.modules, cv2=cv2):
-    import app
-    from scanner.calibration import CalibrationConfig, CalibrationManager
-    from scanner.image_processor import CalibratedImageProcessor, ProcessingConfig
-    from scanner.manual_crop import ManualCropManager, ManualCropConfig
-    from tools import label_images
-    from tools.label_images import DataLabelingTool
+import cv2
+import app
+from scanner.calibration import CalibrationConfig, CalibrationManager
+from scanner.image_processor import CalibratedImageProcessor, ProcessingConfig
+from scanner.manual_crop import ManualCropManager, ManualCropConfig
+from tools import label_images
+from tools.label_images import DataLabelingTool
 
 
 def var(value):
