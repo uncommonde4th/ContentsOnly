@@ -1,3 +1,4 @@
+from utils.safe_output import images, read_frame, save_image
 import cv2
 import numpy as np
 import random
@@ -71,110 +72,88 @@ class ManualCropManager:
         self.drag_edge_offset: Optional[Tuple[int, int]] = None  # Перпендикулярное смещение для перетаскивания стороны
         self.drag_start_mouse_pos: Optional[Tuple[int, int]] = None  # Начальная позиция мыши при перетаскивании стороны
         
+        self.revisited = set()
+        self.read_errors = []
+        self.last_error = None
+        self.save_warning = None
+        self.originals = set()
+
     def load_images_from_folder(self, folder_path: str) -> bool:
-        """Загружает изображения из папки для ручной обрезки"""
-        folder = Path(folder_path)
-        if not folder.exists():
-            return False
-            
-        # Ищем все JPEG файлы
-        extensions = ['*.jpg', '*.jpeg', '*.JPG', '*.JPEG']
-        self.image_paths = []
-        for ext in extensions:
-            self.image_paths.extend([str(p) for p in folder.glob(ext)])
-        
-        if not self.image_paths:
-            return False
-            
-        # Сортируем для последовательной обработки
-        self.image_paths.sort()
         self.current_index = 0
-        self.saved_indices = set()
-        self.skipped_indices = set()
-        
-        print(f"📁 Загружено {len(self.image_paths)} изображений для ручной обрезки")
-        return True
-    
-    def get_next_image(self) -> Optional[Tuple[np.ndarray, str]]:
-        """Возвращает следующее изображение для обрезки"""
-        # Сначала ищем непропущенные изображения
-        while self.current_index < len(self.image_paths):
-            if self.current_index not in self.saved_indices and self.current_index not in self.skipped_indices:
-                break
-            self.current_index += 1
-        
-        # Если все обработаны, показываем пропущенные
-        if self.current_index >= len(self.image_paths):
-            if self.skipped_indices:
-                # Показываем пропущенные по порядку
-                skipped_list = sorted(list(self.skipped_indices))
-                if skipped_list:
-                    self.current_index = skipped_list[0]
-                    self.skipped_indices.remove(self.current_index)
-                else:
-                    return None
-            else:
-                return None
-        
-        image_path = self.image_paths[self.current_index]
-        image = cv2.imread(image_path)
-        
+        self.current_image = None
+        self.clear_points()
+        self.saved_indices.clear()
+        self.skipped_indices.clear()
+        self.revisited.clear()
+        self.read_errors.clear()
+        self.image_paths = []
+        try:
+            self.image_paths = [str(p) for p in images(folder_path, {".jpg", ".jpeg"})]
+            self.originals = {Path(p).resolve() for p in self.image_paths}
+        except OSError as exc:
+            self.read_errors.append(str(exc))
+            self.image_paths = []
+        return bool(self.image_paths)
+
+    @property
+    def current_path(self):
+        if self.current_image is not None and self.current_index < len(self.image_paths):
+            return Path(self.image_paths[self.current_index])
+        return None
+
+    def _open(self, index):
+        path = self.image_paths[index]
+        image = read_frame(path, self.read_errors)
         if image is None:
-            self.current_index += 1
-            return self.get_next_image()  # Пробуем следующее
-            
+            return None
         self.current_image = image
-        self.current_points = []
-        self.dragging_point_index = None
-        self.hover_point_index = None
-        self.dragging_area = False
-        self.drag_start_offset = None
-        self.dragging_edge = None
-        self.drag_edge_offset = None
-        self.drag_start_mouse_pos = None
-        
-        # НЕ увеличиваем current_index здесь - это будет сделано при сохранении или пропуске
-        return image, Path(image_path).name
-    
+        self.current_index = index
+        self.skipped_indices.discard(index)
+        self.clear_points()
+        return image, Path(path).name
+
+    def get_next_image(self) -> Optional[Tuple[np.ndarray, str]]:
+        self.read_errors.clear()
+        while self.current_index < len(self.image_paths):
+            index = self.current_index
+            if index not in self.saved_indices and index not in self.skipped_indices:
+                result = self._open(index)
+                if result is not None:
+                    return result
+            self.current_index += 1
+        # Revisit deferred frames only after exhausting the forward queue.
+        for index in sorted(self.skipped_indices - self.revisited):
+            self.revisited.add(index)
+            result = self._open(index)
+            if result is not None:
+                return result
+        self.current_image = None
+        self.clear_points()
+        return None
+
     def skip_current_image(self):
-        """Пропускает текущее изображение без сохранения"""
-        if self.current_index < len(self.image_paths):
+        if self.current_path is not None:
             self.skipped_indices.add(self.current_index)
             self.current_index += 1
-    
+            self.current_image = None
+            self.clear_points()
+
+    def mark_saved(self):
+        self.saved_indices.add(self.current_index)
+        self.skipped_indices.discard(self.current_index)
+        self.current_index += 1
+        self.current_image = None
+        self.clear_points()
+
     def get_previous_image(self) -> Optional[Tuple[np.ndarray, str]]:
-        """Возвращает предыдущее изображение"""
-        # Находим предыдущее несохраненное изображение
-        if self.current_index <= 0:
-            return None
-        
-        # Ищем предыдущее изображение которое не сохранено
-        prev_index = self.current_index - 1
-        while prev_index >= 0:
-            if prev_index not in self.saved_indices:
-                self.current_index = prev_index
-                image_path = self.image_paths[self.current_index]
-                image = cv2.imread(image_path)
-                
-                if image is None:
-                    prev_index -= 1
-                    continue
-                
-                self.current_image = image
-                self.current_points = []
-                self.dragging_point_index = None
-                self.hover_point_index = None
-                self.dragging_area = False
-                self.drag_start_offset = None
-                self.dragging_edge = None
-                self.drag_edge_offset = None
-                self.drag_start_mouse_pos = None
-                
-                return image, Path(image_path).name
-            prev_index -= 1
-        
+        self.read_errors.clear()
+        for index in range(self.current_index - 1, -1, -1):
+            if index not in self.saved_indices:
+                result = self._open(index)
+                if result is not None:
+                    return result
         return None
-    
+
     def add_point(self, x: int, y: int) -> bool:
         """Добавляет точку для обрезки"""
         if self.current_image is None:
@@ -583,29 +562,29 @@ class ManualCropManager:
         rect[3] = pts[np.argmax(diff)]  # bottom-left
         return rect
     
-    def save_crop(self, output_path: str, jpeg_quality: int = 85) -> bool:
-        """Сохраняет обрезанное изображение и добавляет в калибровку
-        
-        Args:
-            output_path: Путь для сохранения файла
-            jpeg_quality: Качество JPEG (60-100, по умолчанию 85)
-        """
-        if self.current_image is None or len(self.current_points) != 4:
+    def save_crop(self, output_path: str, jpeg_quality: int = 85, overwrite=False) -> bool:
+        self.last_error = self.save_warning = None
+        if self.current_path is None or len(self.current_points) != 4:
+            self.last_error = "Выберите изображение и отметьте четыре точки"
             return False
-        
-        # Обрезаем изображение
-        cropped = self.crop_image()
-        if cropped is None:
+        try:
+            cropped = self.crop_image()
+            if cropped is None:
+                raise ValueError("Не удалось обрезать изображение")
+            save_image(output_path, cropped, max(60, min(100, int(jpeg_quality))),
+                       self.originals, overwrite)
+        except Exception as exc:
+            self.last_error = str(exc)
             return False
-        
-        # Ограничиваем качество в допустимых пределах
-        jpeg_quality = max(60, min(100, int(jpeg_quality)))
-        
-        # Сохраняем
-        output_file = Path(output_path)
-        output_file.parent.mkdir(parents=True, exist_ok=True)
-        cv2.imwrite(str(output_file), cropped, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
-        
+
+        try:
+            self._record_sample()
+        except Exception as exc:
+            self.save_warning = f"Файл записан, ошибка обновления калибровки: {exc}"
+        self.mark_saved()
+        return True
+
+    def _record_sample(self):
         # Добавляем в калибровку для улучшения алгоритма
         if self.calibration_manager is not None:
             print("🔧 Добавляем в калибровку для улучшения алгоритма...")
@@ -649,13 +628,6 @@ class ManualCropManager:
         h, w = self.current_image.shape[:2]
         self.config.add_sample(self.current_points, (w, h))
         
-        # Помечаем как сохраненное
-        if self.current_index < len(self.image_paths):
-            self.saved_indices.add(self.current_index)
-            self.current_index += 1
-        
-        return True
-    
     def get_suggested_points(self) -> Optional[List[Tuple[int, int]]]:
         """Получает предложенные точки используя алгоритм из автоматической обработки"""
         if self.current_image is None:
@@ -844,5 +816,6 @@ class ManualCropManager:
     
     def has_more_images(self) -> bool:
         """Проверяет есть ли еще изображения"""
-        return self.current_index < len(self.image_paths)
+        return (self.current_index < len(self.image_paths)
+                or bool(self.skipped_indices - self.revisited))
 

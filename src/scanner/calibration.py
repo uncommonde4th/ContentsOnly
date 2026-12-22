@@ -1,3 +1,4 @@
+from utils.safe_output import images, read_frame
 import cv2
 import numpy as np
 import random
@@ -437,6 +438,7 @@ class CalibrationManager:
         self.current_points: List[Tuple[int, int]] = []
         self.current_image: Optional[np.ndarray] = None
         self.image_paths: List[str] = []
+        self.read_errors = []
         self.current_index = 0
     
     def _determine_format(self, points: List[Tuple[int, int]], image_size: Tuple[int, int]) -> Tuple[float, str]:
@@ -532,43 +534,31 @@ class CalibrationManager:
         
     def load_images_from_folder(self, folder_path: str) -> bool:
         """Загружает изображения из папки для калибровки"""
-        folder = Path(folder_path)
-        if not folder.exists():
-            return False
-            
-        # Ищем все JPEG файлы
-        extensions = ['*.jpg', '*.jpeg', '*.JPG', '*.JPEG']
-        self.image_paths = []
-        for ext in extensions:
-            self.image_paths.extend([str(p) for p in folder.glob(ext)])
-        
-        if not self.image_paths:
-            return False
-            
-        # Перемешиваем для случайного порядка
-        random.shuffle(self.image_paths)
         self.current_index = 0
-        
-        print(f"📁 Загружено {len(self.image_paths)} изображений для калибровки")
-        return True
-    
-    def get_next_calibration_image(self) -> Optional[Tuple[np.ndarray, str]]:
-        """Возвращает следующее изображение для калибровки"""
-        if self.current_index >= len(self.image_paths):
-            return None
-            
-        image_path = self.image_paths[self.current_index]
-        image = cv2.imread(image_path)
-        
-        if image is None:
-            return None
-            
-        self.current_image = image
+        self.current_image = None
         self.current_points = []
-        
-        self.current_index += 1
-        return image, Path(image_path).name
-    
+        self.read_errors.clear()
+        try:
+            self.image_paths = [str(p) for p in images(folder_path, {".jpg", ".jpeg"})]
+        except OSError as exc:
+            self.read_errors.append(str(exc))
+            self.image_paths = []
+        random.shuffle(self.image_paths)
+        return bool(self.image_paths)
+
+    def get_next_calibration_image(self) -> Optional[Tuple[np.ndarray, str]]:
+        self.read_errors.clear()
+        self.current_image = None
+        self.current_points = []
+        while self.current_index < len(self.image_paths):
+            path = self.image_paths[self.current_index]
+            self.current_index += 1
+            image = read_frame(path, self.read_errors)
+            if image is not None:
+                self.current_image = image
+                return image, Path(path).name
+        return None
+
     def add_point(self, x: int, y: int) -> bool:
         """Добавляет точку для калибровки"""
         if self.current_image is None:

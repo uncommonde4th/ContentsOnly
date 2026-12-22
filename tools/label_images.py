@@ -8,6 +8,7 @@
 4. Кнопка "Следующее" сохраняет аннотацию и загружает следующее изображение
 """
 
+import filecmp
 import sys
 from pathlib import Path
 
@@ -16,6 +17,7 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 sys.path.insert(0, str(project_root / 'src'))
 
+from utils.safe_output import publish
 from scanner.manual_crop import ManualCropManager, ManualCropConfig
 from scanner.calibration import CalibrationConfig
 
@@ -53,6 +55,7 @@ class DataLabelingTool:
         
         self.current_image = None
         self.current_filename = None
+        self.completed = None
         self.photo = None
         self.display_scale_x = 1
         self.display_scale_y = 1
@@ -120,18 +123,27 @@ class DataLabelingTool:
 1. Отметьте 4 угла документа ПО ЧАСОВОЙ СТРЕЛКЕ (верхний-левый → верхний-правый → нижний-правый → нижний-левый)
 2. После отметки 4 точек кнопка "Сохранить и следующее" станет активной
 3. При сохранении изображение копируется в labeled_data/images/, аннотация в labeled_data/annotations/labelme/
-4. Если оба файла уже существуют — пропускаем, если только один — перезаписываем
+4. Если оба файла уже существуют — пропускаем, если только один — дополняем пару без перезаписи
 5. После сохранения автоматически загружается следующее изображение"""
         
         instruction_label = ttk.Label(self.root, text=instruction, font=("Arial", 8), justify='left')
         instruction_label.pack(pady=5, padx=10)
     
     def update_stats(self):
-        """Обновляет статистику размеченных изображений"""
-        if self.annotations_path.exists():
-            annotated_count = len(list(self.annotations_path.glob('*.json')))
-            self.total_annotated_var.set(f"📊 Размечено: {annotated_count} изображений")
-    
+        """Count paired annotations, not orphan JSON files."""
+        if self.completed is None:
+            self.completed = set()
+            for path in self.annotations_path.glob("*.json"):
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    name = data.get("imagePath") if isinstance(data, dict) else None
+                    if (isinstance(name, str) and Path(name).name == name
+                            and Path(name).stem == path.stem and (self.images_path / name).is_file()):
+                        self.completed.add(name)
+                except (ValueError, OSError) as exc:
+                    print(f"{path.name}: {exc}")
+        self.total_annotated_var.set(f"📊 Размечено: {len(self.completed)} изображений")
+
     def browse_folder(self):
         folder = filedialog.askdirectory(title="Выберите папку с изображениями для разметки")
         if folder:
@@ -145,60 +157,53 @@ class DataLabelingTool:
         # Загружаем изображения в менеджер
         if self.manual_crop_manager.load_images_from_folder(self.input_var.get()):
             # Фильтруем уже обработанные изображения
+            self.completed = None
             self.filter_unprocessed_images()
             self.next_image()
             self.update_stats()
         else:
-            messagebox.showerror("Ошибка", "В папке нет изображений!")
-    
+            self.current_image = self.current_filename = None
+            self.canvas.delete("all")
+            self.status_var.set("Нет изображений")
+            messagebox.showerror("Ошибка", "\n".join(self.manual_crop_manager.read_errors)
+                                 or "В папке нет изображений!")
+
     def filter_unprocessed_images(self):
-        """Удаляет из списка уже обработанные изображения (есть и JSON, и изображение)"""
-        processed_images = set()
-        
-        # Получаем список уже размеченных изображений
-        for json_file in self.annotations_path.glob('*.json'):
-            with open(json_file, 'r') as f:
-                data = json.load(f)
-                img_name = data.get('imagePath', '')
-                if img_name:
-                    processed_images.add(img_name)
-        
-        # Также проверяем по наличию файла изображения
-        for img_file in self.images_path.glob('*'):
-            if img_file.suffix.lower() in ['.jpg', '.jpeg', '.png']:
-                processed_images.add(img_file.name)
-        
-        # Фильтруем список изображений в менеджере
-        if processed_images:
-            original_count = len(self.manual_crop_manager.image_paths)
-            self.manual_crop_manager.image_paths = [
-                p for p in self.manual_crop_manager.image_paths 
-                if Path(p).name not in processed_images
-            ]
-            filtered_count = len(self.manual_crop_manager.image_paths)
-            print(f"📊 Пропущено уже размеченных: {original_count - filtered_count}")
-            
-            # Сбрасываем индексы
-            self.manual_crop_manager.current_index = 0
-            self.manual_crop_manager.saved_indices.clear()
-            self.manual_crop_manager.skipped_indices.clear()
-    
+        manager = self.manual_crop_manager
+        pending = []
+        for path in manager.image_paths:
+            source = Path(path)
+            annotation = self.annotations_path / f"{source.stem}.json"
+            copy = self.images_path / source.name
+            try:
+                if annotation.is_file() and copy.is_file():
+                    data = json.loads(annotation.read_text(encoding="utf-8"))
+                    if (isinstance(data, dict) and data.get("imagePath") == source.name
+                            and filecmp.cmp(source, copy, shallow=False)):
+                        continue
+            except (OSError, ValueError) as exc:
+                messagebox.showwarning("Ошибка проверки разметки", f"{source.name}: {exc}")
+            pending.append(path)
+        manager.image_paths = pending
+
     def next_image(self):
-        """Загружает следующее изображение (без сохранения текущего)"""
-        result = self.manual_crop_manager.get_next_image()
+        manager = self.manual_crop_manager
+        result = manager.get_next_image()
+        if manager.read_errors:
+            messagebox.showwarning("Ошибки чтения", "\n".join(manager.read_errors))
         if result is None:
-            messagebox.showinfo("Готово!", "Все изображения размечены!")
+            self.current_image = self.current_filename = None
+            self.canvas.delete("all")
+            self.status_var.set("Конец списка")
+            messagebox.showinfo("Информация", "Конец списка изображений")
             self.update_stats()
             return
-        
-        image, filename = result
-        self.current_image = image
-        self.current_filename = filename
-        self.display_image(image)
-        
-        current, total = self.manual_crop_manager.get_progress()
-        self.status_var.set(f"📷 Изображение {current}/{total}: {filename} — отметьте 4 угла документа")
-    
+
+        self.current_image, self.current_filename = result
+        self.display_image(self.current_image)
+        self.status_var.set(f"📷 Изображение {manager.current_index + 1}/{len(manager.image_paths)}: "
+                            f"{self.current_filename} — отметьте 4 угла документа")
+
     def skip_image(self):
         """Пропускает текущее изображение без сохранения"""
         self.manual_crop_manager.skip_current_image()
@@ -230,18 +235,17 @@ class DataLabelingTool:
             json_path = self.annotations_path / f"{base_name}.json"
             image_path = self.images_path / self.current_filename
             
-            # Проверяем существование файлов
-            json_exists = json_path.exists()
-            image_exists = image_path.exists()
-            
-            if json_exists and image_exists:
-                print(f"⏭️ Пропущено: {self.current_filename} (уже размечено)")
-                messagebox.showwarning(
-                    "Файл уже существует", 
-                    f"Изображение {self.current_filename} уже размечено.\nПропускаем."
-                )
-                return False
-            
+            manager = self.manual_crop_manager
+            source = manager.current_path
+            if source is None or source.name != self.current_filename:
+                raise ValueError("Текущий файл изменился")
+            if image_path.exists() and not filecmp.cmp(source, image_path, shallow=False):
+                raise ValueError(f"Другая фотография с тем же именем: {image_path}")
+            if json_path.exists():
+                existing = json.loads(json_path.read_text(encoding="utf-8"))
+                if not isinstance(existing, dict) or existing.get("imagePath") != source.name:
+                    raise ValueError(f"Конфликт имён аннотаций: {json_path}")
+
             # Сохраняем JSON аннотацию
             annotation = {
                 "version": "5.0.1",
@@ -259,37 +263,17 @@ class DataLabelingTool:
                 "imageWidth": w
             }
             
-            with open(json_path, 'w', encoding='utf-8') as f:
-                json.dump(annotation, f, ensure_ascii=False, indent=2)
-            
-            print(f"✅ Сохранена аннотация: {json_path}")
-            
-            # Копируем изображение (если его ещё нет)
-            if not image_exists:
-                # Ищем исходное изображение
-                source_image = None
-                source_folder = Path(self.input_var.get())
-                
-                for ext in ['.jpg', '.jpeg', '.png', '.JPG', '.JPEG', '.PNG']:
-                    test_path = source_folder / f"{base_name}{ext}"
-                    if test_path.exists():
-                        source_image = test_path
-                        break
-                
-                if source_image:
-                    shutil.copy2(source_image, image_path)
-                    print(f"✅ Скопировано изображение: {image_path}")
-                else:
-                    # Если не нашли, пробуем из текущего изображения в памяти
-                    cv2.imwrite(str(image_path), self.current_image)
-                    print(f"✅ Сохранено изображение из памяти: {image_path}")
+            if not image_path.exists():
+                publish(image_path, manager.originals, False, lambda tmp: shutil.copy2(source, tmp))
+            if not json_path.exists():
+                payload = json.dumps(annotation, ensure_ascii=False, indent=2)
+                publish(json_path, manager.originals, False,
+                        lambda tmp: tmp.write_text(payload, encoding="utf-8"))
             else:
-                print(f"ℹ️ Изображение уже существует: {image_path}")
-            
-            # Помечаем как сохранённое в менеджере
-            if self.manual_crop_manager.current_index > 0:
-                self.manual_crop_manager.saved_indices.add(self.manual_crop_manager.current_index - 1)
-            
+                messagebox.showwarning("Пропущено", "Существующая разметка сохранена без изменений")
+            if self.completed is not None:
+                self.completed.add(source.name)
+            manager.mark_saved()
             return True
             
         except Exception as e:

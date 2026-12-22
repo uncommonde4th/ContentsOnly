@@ -9,6 +9,7 @@ from PIL import Image, ImageTk
 import numpy as np
 
 # Импортируем наши модули
+from utils.safe_output import images, run_batch
 from scanner.calibration import CalibrationManager, CalibrationConfig
 from scanner.image_processor import CalibratedImageProcessor, ProcessingConfig
 from scanner.manual_crop import ManualCropManager, ManualCropConfig
@@ -125,7 +126,7 @@ class DocumentScannerApp:
                        command=self.on_hint_toggle).grid(row=2, column=0, columnspan=3, sticky='w', pady=5)
         
         # Опция перезаписи файлов
-        self.manual_crop_overwrite_var = tk.BooleanVar(value=True)
+        self.manual_crop_overwrite_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(top_frame, text="Перезаписывать существующие файлы", 
                        variable=self.manual_crop_overwrite_var).grid(row=3, column=0, columnspan=3, sticky='w', pady=5)
         
@@ -215,7 +216,7 @@ class DocumentScannerApp:
         ttk.Label(main_frame, textvariable=self.process_status_var, font=("Arial", 10)).grid(row=3, column=0, columnspan=3, pady=10)
         
         # Опция перезаписи файлов
-        self.process_overwrite_var = tk.BooleanVar(value=True)
+        self.process_overwrite_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(main_frame, text="Перезаписывать существующие файлы", 
                        variable=self.process_overwrite_var).grid(row=4, column=0, columnspan=3, pady=5, sticky='w')
         
@@ -262,7 +263,7 @@ class DocumentScannerApp:
         else:
             # Если выключили обрезку - будет сжатие
             self.process_btn.config(state='normal')
-            self.process_status_var.set("✅ Обрезка отключена (файлы будут сжаты до выбранного качества)")
+            self.process_status_var.set("✅ Обрезка отключена (JPEG будут перекодированы, остальные файлы скопированы)")
     
     def browse_calibration_folder(self):
         folder = filedialog.askdirectory(title="Выберите папку для калибровки")
@@ -302,13 +303,22 @@ class DocumentScannerApp:
         if self.calibration_manager.load_images_from_folder(self.calib_input_var.get()):
             self.next_calibration_image()
         else:
-            messagebox.showerror("Ошибка", "В папке нет изображений для калибровки!")
+            self.current_calibration_image = None
+            self.canvas.delete("all")
+            self.calib_status_var.set("Нет изображений")
+            messagebox.showerror("Ошибка", "\n".join(self.calibration_manager.read_errors)
+                                 or "В папке нет изображений для калибровки!")
     
     def next_calibration_image(self):
         """Загружает следующее изображение для калибровки"""
         result = self.calibration_manager.get_next_calibration_image()
+        if self.calibration_manager.read_errors:
+            messagebox.showwarning("Ошибки чтения", "\n".join(self.calibration_manager.read_errors))
         if result is None:
-            messagebox.showinfo("Информация", "Все изображения для калибровки просмотрены!")
+            self.current_calibration_image = None
+            self.canvas.delete("all")
+            self.calib_status_var.set("Конец списка")
+            messagebox.showinfo("Информация", "Конец списка изображений для калибровки")
             return
         
         image, filename = result
@@ -418,7 +428,7 @@ class DocumentScannerApp:
                 self.process_btn.config(state='disabled')
         else:
             # Если обрезка отключена, кнопка всегда активна
-            self.process_status_var.set("✅ Обрезка отключена (файлы будут скопированы без изменений)")
+            self.process_status_var.set("✅ Обрезка отключена (JPEG будут перекодированы, остальные файлы скопированы)")
             self.process_btn.config(state='normal')
     
     def start_processing(self):
@@ -480,7 +490,7 @@ class DocumentScannerApp:
                     update_progress,
                     self.process_overwrite_var.get()
                 )
-                success_message = f"Скопировано: {stats['processed']} файлов\nОшибок: {stats['failed']}"
+                success_message = f"Скопировано или перекодировано: {stats['processed']} файлов\nОшибок: {stats['failed']}"
                 if stats.get('skipped', 0) > 0:
                     success_message += f"\nПропущено: {stats['skipped']}"
             
@@ -489,7 +499,15 @@ class DocumentScannerApp:
             self.progress_bar['value'] = 100
             self.progress_filename_var.set("")
             
-            messagebox.showinfo("Готово!", 
+            if stats["issues"]:
+                for issue in stats["issues"]:
+                    print(f"{issue['file']}: {issue['reason']}")
+                success_message += "\n" + "\n".join(
+                    f"{issue['file']}: {issue['reason']}" for issue in stats["issues"][:10])
+                if len(stats["issues"]) > 10:
+                    success_message += f"\nЕщё сообщений: {len(stats['issues']) - 10}"
+            notify = messagebox.showwarning if stats["issues"] else messagebox.showinfo
+            notify("Обработка завершена",
                               f"{success_message}\n"
                               f"Папка с результатами:\n{self.process_output_var.get()}")
             
@@ -501,139 +519,59 @@ class DocumentScannerApp:
             messagebox.showerror("Ошибка", f"Ошибка обработки: {str(e)}")
     
     def copy_images_without_cropping(self, input_folder, output_folder, progress_callback=None, overwrite=False):
-        """
-        Копирует изображения с применением сжатия JPEG (без обрезки)
-        """
-        import shutil
-        
-        input_path = Path(input_folder)
-        output_path = Path(output_folder)
-        
-        # Создаем выходную папку
-        output_path.mkdir(parents=True, exist_ok=True)
-        
-        # Поддерживаемые форматы изображений
-        image_extensions = {'.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.tif', '.webp'}
-        
-        # Получаем все изображения
-        image_files = []
-        for ext in image_extensions:
-            image_files.extend(input_path.glob(f'*{ext}'))
-            image_files.extend(input_path.glob(f'*{ext.upper()}'))
-        
-        # Сортируем для последовательной обработки
-        image_files = sorted(set(image_files))
-        
-        total = len(image_files)
-        processed = 0
-        failed = 0
-        skipped = 0
-        
-        jpeg_quality = self.process_compression_var.get()
-        
-        for i, img_path in enumerate(image_files):
-            try:
-                # Нормализуем имя файла
-                filename = self._normalize_filename(img_path.name)
-                output_file = output_path / filename
-                
-                # Проверяем существование файла
-                if output_file.exists() and not overwrite:
-                    skipped += 1
-                    if progress_callback:
-                        progress_callback(i + 1, total, f"{img_path.name} (пропущен)")
-                    continue
-                
-                # Определяем формат файла
-                ext = img_path.suffix.lower()
-                
-                # Для JPEG/JPG применяем сжатие
-                if ext in ['.jpg', '.jpeg']:
-                    # Читаем изображение
-                    img = cv2.imread(str(img_path))
-                    if img is None:
-                        raise Exception("Не удалось прочитать изображение")
-                    
-                    # Сохраняем с указанным качеством
-                    cv2.imwrite(str(output_file), img, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
-                    processed += 1
-                    
-                else:
-                    # Для других форматов просто копируем
-                    shutil.copy2(img_path, output_file)
-                    processed += 1
-                
-                if progress_callback:
-                    progress_callback(i + 1, total, img_path.name)
-                    
-            except Exception as e:
-                failed += 1
-                print(f"Ошибка обработки {img_path}: {e}")
-                if progress_callback:
-                    progress_callback(i + 1, total, f"{img_path.name} (ошибка: {e})")
-        
-        return {
-            'processed': processed,
-            'failed': failed,
-            'skipped': skipped,
-            'total': total
-        }
-    
-    # Методы для ручной обрезки
+        files = images(input_folder, {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"})
+        return run_batch(files, output_folder, None, self.process_compression_var.get(),
+                         overwrite, progress_callback)
+
     def load_manual_crop_images(self):
         """Загружает изображения для ручной обрезки"""
         if not self.manual_crop_input_var.get():
             messagebox.showerror("Ошибка", "Выберите папку с изображениями!")
             return
         
-        if self.manual_crop_manager.load_images_from_folder(self.manual_crop_input_var.get()):
-            self.next_manual_crop_image()
+        manager = self.manual_crop_manager
+        if manager.load_images_from_folder(self.manual_crop_input_var.get()):
+            self._show_manual(manager.get_next_image())
         else:
-            messagebox.showerror("Ошибка", "В папке нет изображений для обрезки!")
-    
+            self.current_manual_crop_image = None
+            self.manual_crop_canvas.delete("all")
+            self.manual_crop_status_var.set("Нет изображений")
+            messagebox.showerror("Ошибка", "\n".join(manager.read_errors) or "В папке нет изображений!")
+
     def next_manual_crop_image(self):
-        """Загружает следующее изображение для ручной обрезки (пропускает текущее без сохранения)"""
-        # Пропускаем текущее изображение без сохранения
         self.manual_crop_manager.skip_current_image()
-        
-        result = self.manual_crop_manager.get_next_image()
-        if result is None:
-            messagebox.showinfo("Информация", "Все изображения обработаны!")
-            return
-        
-        image, filename = result
-        self.current_manual_crop_image = image
-        
-        # Сначала отображаем изображение
-        self.display_manual_crop_image(image)
-        
-        # Затем применяем подсказку если включена (после небольшой задержки для инициализации canvas)
-        if self.hint_enabled_var.get():
-            self.root.after(100, self.apply_hint)
-        
-        current, total = self.manual_crop_manager.get_progress()
-        self.manual_crop_status_var.set(f"Обработано: {current}/{total} | Текущее: {filename}")
-    
+        self._show_manual(self.manual_crop_manager.get_next_image())
+
     def previous_manual_crop_image(self):
-        """Загружает предыдущее изображение"""
-        result = self.manual_crop_manager.get_previous_image()
+        self._show_manual(self.manual_crop_manager.get_previous_image(), previous=True)
+
+    def _show_manual(self, result, previous=False):
+        manager = self.manual_crop_manager
+        if manager.read_errors:
+            messagebox.showwarning("Ошибки чтения", "\n".join(manager.read_errors))
+        current, total = manager.get_progress()
         if result is None:
-            messagebox.showinfo("Информация", "Это первое изображение!")
+            if previous:
+                messagebox.showinfo("Информация", "Нет предыдущего доступного изображения")
+                return
+            self.current_manual_crop_image = None
+            self.manual_crop_canvas.delete("all")
+            summary = f"Конец списка. Сохранено: {current}/{total}"
+            self.manual_crop_status_var.set(summary)
+            messagebox.showinfo("Информация", summary)
             return
-        
+
         image, filename = result
         self.current_manual_crop_image = image
-        
-        # Сначала отображаем изображение
         self.display_manual_crop_image(image)
-        
-        # Затем применяем подсказку если включена (после небольшой задержки для инициализации canvas)
         if self.hint_enabled_var.get():
-            self.root.after(100, self.apply_hint)
-        
-        current, total = self.manual_crop_manager.get_progress()
-        self.manual_crop_status_var.set(f"Обработано: {current}/{total} | Текущее: {filename}")
-    
+            def suggest():
+                if (manager.current_image is image and self.hint_enabled_var.get()
+                        and not manager.current_points):
+                    self.apply_hint()
+            self.root.after(100, suggest)
+        self.manual_crop_status_var.set(f"Сохранено: {current}/{total} | Текущее: {filename}")
+
     def display_manual_crop_image(self, image: np.ndarray):
         """Отображает изображение на canvas для ручной обрезки"""
         # Обновляем canvas чтобы получить правильные размеры
@@ -793,60 +731,21 @@ class DocumentScannerApp:
             messagebox.showerror("Ошибка", "Выберите папку для сохранения!")
             return
         
-        # Получаем имя текущего файла
-        if self.manual_crop_manager.current_index > 0:
-            current_path = self.manual_crop_manager.image_paths[self.manual_crop_manager.current_index - 1]
-            original_filename = Path(current_path).name
-            
-            print(f"Оригинальное имя файла: {original_filename}")
-            
-            # Сначала декодируем испорченное имя
-            decoded_filename = self._decode_corrupted_filename(original_filename)
-            print(f"После декодирования: {decoded_filename}")
-            
-            # Затем нормализуем расширение
-            normalized_name = self._normalize_extension(decoded_filename)
-            print(f"После нормализации расширения: {normalized_name}")
-            
-            # Затем нормализуем имя файла
-            final_filename = self._normalize_filename(normalized_name)
-            print(f"Финальное имя: {final_filename}")
-            
-            output_path = Path(self.manual_crop_output_var.get()) / final_filename
-            
-            # Проверяем существование файла если перезапись отключена
-            if not self.manual_crop_overwrite_var.get() and output_path.exists():
-                messagebox.showwarning("Файл существует", 
-                                     f"Файл {final_filename} уже существует.\n"
-                                     "Включите опцию 'Перезаписывать существующие файлы' для перезаписи.")
-                return
-        else:
+        manager = self.manual_crop_manager
+        if manager.current_path is None:
             messagebox.showerror("Ошибка", "Нет текущего изображения!")
             return
-        
-        # Сохраняем с выбранным качеством сжатия
-        jpeg_quality = self.manual_crop_compression_var.get()
-        if self.manual_crop_manager.save_crop(str(output_path), jpeg_quality):
-            # Переходим к следующему изображению
-            result = self.manual_crop_manager.get_next_image()
-            if result is None:
-                messagebox.showinfo("Информация", "Все изображения обработаны!")
-                return
-            
-            image, filename = result
-            self.current_manual_crop_image = image
-            
-            # Сначала отображаем изображение
-            self.display_manual_crop_image(image)
-            
-            # Затем применяем подсказку если включена
-            if self.hint_enabled_var.get():
-                self.root.after(100, self.apply_hint)
-            
-            current, total = self.manual_crop_manager.get_progress()
-            self.manual_crop_status_var.set(f"Обработано: {current}/{total} | Текущее: {filename}")
-        else:
-            messagebox.showerror("Ошибка", "Не удалось сохранить изображение!")
+        target = Path(self.manual_crop_output_var.get()) / manager.current_path.name
+        overwrite = self.manual_crop_overwrite_var.get()
+        if not overwrite and target.exists():
+            messagebox.showwarning("Пропущено", f"Файл уже существует: {target.name}")
+            return
+        if not manager.save_crop(target, self.manual_crop_compression_var.get(), overwrite):
+            messagebox.showerror("Ошибка", manager.last_error)
+            return
+        if manager.save_warning:
+            messagebox.showwarning("Калибровка", manager.save_warning)
+        self._show_manual(manager.get_next_image())
 
     def _normalize_filename(self, filename):
         """

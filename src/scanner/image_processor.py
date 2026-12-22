@@ -3,6 +3,7 @@ import numpy as np
 from pathlib import Path
 from typing import Optional, List, Tuple
 
+from utils.safe_output import images, run_batch
 from scanner.neural_detector import NeuralDocumentDetector
 
 class ProcessingConfig:
@@ -934,7 +935,7 @@ class CalibratedImageProcessor:
         
         return score
     
-    def crop_with_calibration(self, image: np.ndarray) -> np.ndarray:
+    def crop_with_calibration(self, image: np.ndarray) -> Optional[np.ndarray]:
         """Обрезает изображение используя автоматическое обнаружение с калибровкой"""
         h, w = image.shape[:2]
         
@@ -965,33 +966,9 @@ class CalibratedImageProcessor:
                 # Просто обрезаем по прямоугольнику (без выравнивания перспективы)
                 result = self.rectangular_crop(image, contour_reshaped)
                 return result
-        else:
-            # Fallback: используем сохраненные точки калибровки если они есть
-            if (self.calibration_config.crop_points is not None and 
-                len(self.calibration_config.crop_points) == 4):
-                h, w = image.shape[:2]
-                points = [(int(x * w), int(y * h)) for x, y in self.calibration_config.crop_points]
-                points_array = np.array(points, dtype=np.float32)
-                
-                # Проверяем что точки находятся в пределах изображения
-                points_array[:, 0] = np.clip(points_array[:, 0], 0, w - 1)
-                points_array[:, 1] = np.clip(points_array[:, 1], 0, h - 1)
-                
-                print("⚠️  Используем сохраненные точки калибровки (адаптированные к размеру изображения)")
-                result = self.rectangular_crop(image, points_array)
-                return result
-            else:
-                # Последний fallback: пытаемся найти любой документ без калибровки
-                print("⚠️  Попытка найти документ без калибровки...")
-                contour = self._find_any_large_rectangle(image)
-                if contour is not None:
-                    print("✅ Найден документ без калибровки")
-                    result = self.rectangular_crop(image, contour.reshape(4, 2))
-                    return result
-                else:
-                    print("⚠️  Документ не найден, возвращаем оригинал")
-                    return image
-    
+        # Calibration guides detection, but a stored rectangle is not a detection.
+        return None
+
     def rectangular_crop(self, image: np.ndarray, pts: np.ndarray) -> np.ndarray:
         """Обрезает изображение по прямоугольнику с отступами (без выравнивания перспективы)"""
         h, w = image.shape[:2]
@@ -1184,127 +1161,32 @@ class CalibratedImageProcessor:
     
     def process_single_image(self, image_path: str) -> Optional[np.ndarray]:
         """Обрабатывает одно изображение используя калибровку"""
-        try:
-            image = cv2.imread(image_path)
-            if image is None:
-                print(f"❌ Не удалось загрузить: {image_path}")
-                return None
-            
-            return self.process_single_image_from_array(image, image_path)
-            
-        except Exception as e:
-            print(f"❌ Ошибка обработки {image_path}: {e}")
-            return cv2.imread(image_path)
-    
+        image = cv2.imread(str(image_path))
+        if image is None:
+            raise OSError(f"Не удалось прочитать изображение: {image_path}")
+        return self.process_single_image_from_array(image, image_path)
+
     def process_single_image_from_array(self, image: np.ndarray, image_path: str = "") -> Optional[np.ndarray]:
-        """Обрабатывает уже загруженное изображение используя калибровку"""
-        try:
-            original_size = f"{image.shape[1]}x{image.shape[0]}"
-            
-            # Автоматически находим и обрезаем документ
-            result = self.crop_with_calibration(image)
-            
-            if result is None:
-                return None
-            
-            new_size = f"{result.shape[1]}x{result.shape[0]}"
-            compression = (result.shape[0] * result.shape[1]) / (image.shape[0] * image.shape[1])
-            
-            filename = Path(image_path).name if image_path else "изображение"
-            print(f"📄 {filename} {original_size} -> {new_size} ({compression*100:.1f}%)")
-            
-            return result
-            
-        except Exception as e:
-            filename = Path(image_path).name if image_path else "изображение"
-            print(f"❌ Ошибка обработки {filename}: {e}")
-            return image  # Возвращаем оригинал при ошибке
-    
-    def process_folder(self, input_folder: str, output_folder: str, 
-                      calibration_manager=None, progress_callback=None, overwrite=True) -> dict:
-        """Обрабатывает папку с изображениями используя калибровку
-        
-        Args:
-            input_folder: Папка с входными изображениями
-            output_folder: Папка для сохранения результатов
-            calibration_manager: Менеджер калибровки для выбора подходящей ячейки
-            progress_callback: Функция для обновления прогресса (current, total, filename)
-        """
-        input_path = Path(input_folder)
-        output_path = Path(output_folder)
-        output_path.mkdir(parents=True, exist_ok=True)
-        
-        image_files = []
-        for ext in ['*.jpg', '*.jpeg', '*.JPG', '*.JPEG', '*.png', '*.PNG', '*.bmp', '*.BMP', '*.tiff', '*.TIFF']:
-            image_files.extend(input_path.glob(ext))
-        
-        stats = {'total': len(image_files), 'processed': 0, 'failed': 0, 'skipped': 0}
-        
-        print(f"\n🎯 Обработка {len(image_files)} файлов с автоматическим обнаружением...")
-        
-        for i, image_file in enumerate(image_files, 1):
-            # Обновляем прогресс
-            if progress_callback:
-                progress_callback(i, len(image_files), image_file.name)
-            
-            # Нормализуем имя файла как в manual_crop
-            original_filename = image_file.name
-            print(f"Оригинальное имя файла: {original_filename}")
-            
-            # Нормализуем имя файла
-            final_filename = original_filename
-            print(f"Финальное имя: {final_filename}")
-            
-            output_file = output_path / final_filename
-            
-            # Проверяем существование файла если перезапись отключена
-            if not overwrite and output_file.exists():
-                stats['skipped'] += 1
-                print(f"⏭️  {i:2d}/{len(image_files)}: {final_filename} (пропущен, файл существует)")
-                continue
-            
-            # Загружаем изображение один раз
-            image = cv2.imread(str(image_file))
-            if image is None:
-                stats['failed'] += 1
-                print(f"❌ {i:2d}/{len(image_files)}: {final_filename} (не удалось загрузить)")
-                continue
-            
-            # Если есть менеджер калибровки, выбираем подходящую ячейку для каждого изображения
-            old_config = None
-            if calibration_manager:
-                # Получаем подходящую калибровку
-                best_config = calibration_manager.get_best_calibration_for_image(image)
-                if best_config:
-                    # Временно заменяем калибровку
-                    old_config = self.calibration_config
-                    self.calibration_config = best_config
-            
-            # Убираем проверку существования - файлы будут перезаписываться
-            was_existing = output_file.exists()
-            
-            # Обрабатываем изображение (передаем уже загруженное)
-            result = self.process_single_image_from_array(image, str(image_file))
-            
-            # Восстанавливаем старую калибровку
-            if old_config is not None:
-                self.calibration_config = old_config
-            
-            if result is not None:
-                cv2.imwrite(str(output_file), result, [
-                    int(cv2.IMWRITE_JPEG_QUALITY), self.processing_config.jpeg_quality
-                ])
-                stats['processed'] += 1
-                if was_existing:
-                    print(f"✅ {i:2d}/{len(image_files)}: {final_filename} (перезаписан)")
-                else:
-                    print(f"✅ {i:2d}/{len(image_files)}: {final_filename}")
-            else:
-                stats['failed'] += 1
-                print(f"❌ {i:2d}/{len(image_files)}: {final_filename}")
-        
-        print(f"\n📊 Готово! Успешно: {stats['processed']}/{stats['total']}")
-        return stats
+        """Return None on a detection miss. Processing exceptions reach the caller."""
+        return self.crop_with_calibration(image)
+
+    def process_folder(self, input_folder: str, output_folder: str,
+                       calibration_manager=None, progress_callback=None, overwrite=False) -> dict:
+        files = images(input_folder, {".jpg", ".jpeg", ".png", ".bmp", ".tiff"})
+
+        def transform(image, path):
+            original = self.calibration_config
+            try:
+                if calibration_manager:
+                    profile = calibration_manager.get_best_calibration_for_image(image)
+                    if profile is not None:
+                        self.calibration_config = profile
+                return self.process_single_image_from_array(image, path)
+            finally:
+                self.calibration_config = original
+
+        return run_batch(files, output_folder, transform, self.processing_config.jpeg_quality,
+                         overwrite, progress_callback)
 
     def _normalize_filename(self, filename):
         """
