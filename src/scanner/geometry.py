@@ -8,11 +8,16 @@ Bounds = Tuple[int, int, int, int]
 
 
 def order_points(pts):
-    """Preserve the detector's sum/difference ordering, including tie handling."""
+    """Use cyclic order when sum/difference assigns one corner twice."""
     pts = np.asarray(pts).reshape(4, 2)
     sums = pts.sum(axis=1)
-    diff = np.diff(pts, axis=1)
+    diff = np.diff(pts.astype(np.float64), axis=1)
     indices = [sums.argmin(), diff.argmin(), sums.argmax(), diff.argmax()]
+    if len(set(indices)) < 4:
+        relative = pts - pts.mean(axis=0)
+        cyclic = np.argsort(np.arctan2(relative[:, 1], relative[:, 0]))
+        start = np.lexsort((pts[:, 0], pts[:, 1], sums))[0]
+        indices = np.roll(cyclic, -list(cyclic).index(start))
     return pts[indices].astype(np.float32)
 
 

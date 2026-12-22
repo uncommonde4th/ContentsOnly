@@ -150,8 +150,8 @@ class CalibrationConfig:
 
         # Добавляем образцы из буферной зоны
         if len(bg_pixels) > 50:
-            # Берем несколько случайных образцов из буферной зоны
-            sample_indices = np.random.choice(len(bg_pixels), min(10, len(bg_pixels)), replace=False)
+            # Reproduce the reference calibration without consuming the caller's RNG.
+            sample_indices = np.random.RandomState(1729).choice(len(bg_pixels), 10, replace=False)
             for idx in sample_indices:
                 self.bg_samples.append(bg_pixels[idx].astype(np.float32))
 

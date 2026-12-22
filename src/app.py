@@ -2,6 +2,8 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
 import threading
+from copy import deepcopy
+from queue import Empty, SimpleQueue
 import cv2
 from PIL import Image, ImageTk
 import numpy as np
@@ -12,8 +14,12 @@ from scanner.calibration import CalibrationManager, CalibrationConfig
 from scanner.image_processor import CalibratedImageProcessor, ProcessingConfig
 from scanner.manual_crop import ManualCropManager, ManualCropConfig
 
+COPY_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"}
+
+
 class DocumentScannerApp:
     def __init__(self):
+        self.processing = False
         self.processing_config = ProcessingConfig()
         self.calibration_config = CalibrationConfig()
         self.calibration_manager = CalibrationManager(self.calibration_config)
@@ -254,15 +260,8 @@ class DocumentScannerApp:
         ttk.Label(main_frame, textvariable=self.progress_filename_var, font=("Arial", 9)).grid(row=9, column=0, columnspan=3, pady=2)
     
     def on_cropping_toggle(self):
-        """Обработчик переключения галочки 'Обрезать фотографии'"""
-        if self.enable_cropping_var.get():
-            # Если включили обрезку, проверяем калибровку
-            self.update_calibration_status()
-        else:
-            # Если выключили обрезку - будет сжатие
-            self.process_btn.config(state='normal')
-            self.process_status_var.set("✅ Обрезка отключена (JPEG будут перекодированы, остальные файлы скопированы)")
-    
+        self.update_calibration_status()
+
     def browse_calibration_folder(self):
         folder = filedialog.askdirectory(title="Выберите папку для калибровки")
         if folder:
@@ -332,14 +331,9 @@ class DocumentScannerApp:
     
     def display_calibration_image(self, image: np.ndarray):
         """Отображает изображение на canvas"""
-        # Конвертируем BGR в RGB
-        image_rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        
-        # Получаем аннотированное изображение
-        annotated_image = self.calibration_manager.get_annotated_image()
-        if annotated_image is not None:
-            image_rgb = cv2.cvtColor(annotated_image, cv2.COLOR_BGR2RGB)
-        
+        annotated = self.calibration_manager.get_annotated_image()
+        image_rgb = cv2.cvtColor(image if annotated is None else annotated, cv2.COLOR_BGR2RGB)
+
         # Конвертируем в PIL Image
         pil_image = Image.fromarray(image_rgb)
         
@@ -354,10 +348,10 @@ class DocumentScannerApp:
             
             if img_ratio > canvas_ratio:
                 new_width = canvas_width
-                new_height = int(canvas_width / img_ratio)
+                new_height = max(1, int(canvas_width / img_ratio))
             else:
                 new_height = canvas_height
-                new_width = int(canvas_height * img_ratio)
+                new_width = max(1, int(canvas_height * img_ratio))
             
             pil_image = pil_image.resize((new_width, new_height), Image.Resampling.LANCZOS)
         
@@ -409,6 +403,8 @@ class DocumentScannerApp:
     def save_calibration(self):
         """Сохраняет калибровку"""
         if self.calibration_manager.save_calibration():
+            self.calibration_config = self.calibration_manager.config
+            self.manual_crop_manager.calibration_config = self.calibration_config
             messagebox.showinfo("Успех", "Калибровка сохранена! Теперь можно обрабатывать изображения.")
             self.update_calibration_status()
         else:
@@ -416,6 +412,9 @@ class DocumentScannerApp:
     
     def update_calibration_status(self):
         """Обновляет статус калибровки"""
+        if self.processing:
+            self.process_btn.config(state="disabled")
+            return
         if self.enable_cropping_var.get():
             # Если обрезка включена, проверяем калибровку
             if self.calibration_manager.is_complete():
@@ -431,6 +430,8 @@ class DocumentScannerApp:
     
     def start_processing(self):
         """Запускает обработку изображений"""
+        if self.processing:
+            return
         # Проверка только если обрезка включена
         if self.enable_cropping_var.get() and not self.calibration_manager.is_complete():
             messagebox.showerror("Ошибка", "Сначала выполните калибровку или отключите опцию 'Обрезать фотографии'!")
@@ -444,59 +445,61 @@ class DocumentScannerApp:
             messagebox.showerror("Ошибка", "Выберите папку для результатов!")
             return
         
-        # Запускаем в отдельном потоке
-        thread = threading.Thread(target=self.process_images)
-        thread.daemon = True
-        thread.start()
-    
-    def process_images(self):
-        """Обрабатывает изображения"""
-        try:
-            self.process_btn.config(state='disabled')
-            self.progress_var.set("Обработка...")
-            self.progress_bar['maximum'] = 100
-            self.progress_bar['value'] = 0
-            self.progress_filename_var.set("")
-            
-            def update_progress(current, total, filename):
-                """Обновляет прогресс-бар"""
-                progress = int((current / total) * 100) if total > 0 else 0
-                self.progress_bar['value'] = progress
-                self.progress_var.set(f"Обработка: {current}/{total} ({progress}%)")
-                self.progress_filename_var.set(f"Текущий файл: {filename}")
-                self.root.update_idletasks()  # Обновляем GUI
-            
-            # Проверяем, нужно ли выполнять обрезку
-            if self.enable_cropping_var.get():
-                # Запускаем обрезку с калибровкой
-                processor = CalibratedImageProcessor(self.processing_config, self.calibration_config)
-                stats = processor.process_folder(
-                    self.process_input_var.get(), 
-                    self.process_output_var.get(),
-                    calibration_manager=self.calibration_manager,
-                    progress_callback=update_progress,
-                    overwrite=self.process_overwrite_var.get()
-                )
-                success_message = f"Обрезано: {stats['processed']} файлов\nОшибок: {stats['failed']}"
-                if stats.get('skipped', 0) > 0:
-                    success_message += f"\nПропущено: {stats['skipped']}"
+        # Snapshot settings on the Tk thread. Do not copy the full calibration image.
+        source = self.process_input_var.get()
+        output = self.process_output_var.get()
+        crop = self.enable_cropping_var.get()
+        overwrite = self.process_overwrite_var.get()
+        config = deepcopy(self.processing_config)
+        manager = CalibrationManager(deepcopy(self.calibration_config))
+        manager.calibration_cells = deepcopy(self.calibration_manager.calibration_cells)
+        events = SimpleQueue()
+
+        def progress(current, total, filename):
+            events.put(("progress", (current, total, filename)))
+
+        def worker():
+            try:
+                if crop:
+                    processor = CalibratedImageProcessor(config, manager.config)
+                    stats = processor.process_folder(source, output, manager, progress, overwrite)
+                else:
+                    files = images(source, COPY_EXTENSIONS)
+                    stats = run_batch(files, output, None, config.jpeg_quality, overwrite, progress)
+            except Exception as exc:
+                events.put(("error", str(exc)))
             else:
-                # Режим копирования без обрезки
-                stats = self.copy_images_without_cropping(
-                    self.process_input_var.get(),
-                    self.process_output_var.get(),
-                    update_progress,
-                    self.process_overwrite_var.get()
-                )
-                success_message = f"Скопировано или перекодировано: {stats['processed']} файлов\nОшибок: {stats['failed']}"
-                if stats.get('skipped', 0) > 0:
-                    success_message += f"\nПропущено: {stats['skipped']}"
-            
-            self.process_btn.config(state='normal')
+                events.put(("done", stats))
+
+        def poll():
+            try:
+                while True:
+                    kind, value = events.get_nowait()
+                    if kind != "progress":
+                        break
+                    current, total, filename = value
+                    percent = int(current * 100 / total)
+                    self.progress_bar["value"] = percent
+                    self.progress_var.set(f"Обработка: {current}/{total} ({percent}%)")
+                    self.progress_filename_var.set(f"Текущий файл: {filename}")
+            except Empty:
+                self.root.after(40, poll)
+                return
+
+            self.processing = False
+            self.update_calibration_status()
             self.progress_var.set("")
-            self.progress_bar['value'] = 100
             self.progress_filename_var.set("")
-            
+            self.progress_bar["value"] = 100 if kind == "done" else 0
+            if kind == "error":
+                messagebox.showerror("Ошибка", f"Ошибка обработки: {value}")
+                return
+
+            stats = value
+            action = "Обрезано" if crop else "Скопировано или перекодировано"
+            success_message = f"{action}: {stats['processed']} файлов\nОшибок: {stats['failed']}"
+            if stats["skipped"]:
+                success_message += f"\nПропущено: {stats['skipped']}"
             if stats["issues"]:
                 for issue in stats["issues"]:
                     print(f"{issue['file']}: {issue['reason']}")
@@ -507,17 +510,20 @@ class DocumentScannerApp:
             notify = messagebox.showwarning if stats["issues"] else messagebox.showinfo
             notify("Обработка завершена",
                               f"{success_message}\n"
-                              f"Папка с результатами:\n{self.process_output_var.get()}")
-            
-        except Exception as e:
-            self.process_btn.config(state='normal')
-            self.progress_var.set("")
-            self.progress_bar['value'] = 0
-            self.progress_filename_var.set("")
-            messagebox.showerror("Ошибка", f"Ошибка обработки: {str(e)}")
-    
+                              f"Папка с результатами:\n{output}")
+
+        self.processing = True
+        self.update_calibration_status()
+        self.progress_bar["value"] = 0
+        self.progress_var.set("Обработка...")
+        try:
+            threading.Thread(target=worker, daemon=True).start()
+        except RuntimeError as exc:
+            events.put(("error", str(exc)))
+        self.root.after(40, poll)
+
     def copy_images_without_cropping(self, input_folder, output_folder, progress_callback=None, overwrite=False):
-        files = images(input_folder, {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"})
+        files = images(input_folder, COPY_EXTENSIONS)
         return run_batch(files, output_folder, None, self.process_compression_var.get(),
                          overwrite, progress_callback)
 
@@ -575,14 +581,9 @@ class DocumentScannerApp:
         # Обновляем canvas чтобы получить правильные размеры
         self.manual_crop_canvas.update_idletasks()
         
-        # Конвертируем BGR в RGB
-        image_rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        
-        # Получаем аннотированное изображение
-        annotated_image = self.manual_crop_manager.get_annotated_image()
-        if annotated_image is not None:
-            image_rgb = cv2.cvtColor(annotated_image, cv2.COLOR_BGR2RGB)
-        
+        annotated = self.manual_crop_manager.get_annotated_image()
+        image_rgb = cv2.cvtColor(image if annotated is None else annotated, cv2.COLOR_BGR2RGB)
+
         # Конвертируем в PIL Image
         pil_image = Image.fromarray(image_rgb)
         
@@ -601,10 +602,10 @@ class DocumentScannerApp:
         
         if img_ratio > canvas_ratio:
             new_width = canvas_width
-            new_height = int(canvas_width / img_ratio)
+            new_height = max(1, int(canvas_width / img_ratio))
         else:
             new_height = canvas_height
-            new_width = int(canvas_height * img_ratio)
+            new_width = max(1, int(canvas_height * img_ratio))
         
         pil_image = pil_image.resize((new_width, new_height), Image.Resampling.LANCZOS)
         
@@ -743,6 +744,9 @@ class DocumentScannerApp:
             return
         if manager.save_warning:
             messagebox.showwarning("Калибровка", manager.save_warning)
+        if manager.calibration_manager is not None:
+            self.calibration_config = manager.calibration_manager.config
+            self.update_calibration_status()
         self._show_manual(manager.get_next_image())
 
 

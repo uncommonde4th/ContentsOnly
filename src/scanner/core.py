@@ -25,13 +25,19 @@ class Processor(Heuristics):
         notes = []
         if detector is not None and detector.is_available:
             for threshold in (0.7, 0.5, 0.3, 0.2, 0.1):
-                points = detector.detect_document(image, conf_threshold=threshold)
+                try:
+                    points = detector.detect_document(image, conf_threshold=threshold)
+                except Exception as exc:
+                    notes.append(Diagnostic("inference_error", str(exc)))
+                    break
                 if points is None:
                     error = getattr(detector, "last_error", None)
-                    if isinstance(error, str):
+                    if isinstance(error, str) and error:
                         notes.append(Diagnostic("inference_error", error))
+                        break
                     continue
-                points = self._fix_duplicate_points(points)
+                # A missing corner cannot safely be inferred from edge midpoints.
+                points = np.asarray(points)
                 valid, reason = self._validate_points(points, image.shape)
                 if valid:
                     method = getattr(detector, "last_method", None)
@@ -102,9 +108,9 @@ class Processor(Heuristics):
         """
         h, w = image_shape[:2]
 
-        # Проверка 1: Должно быть 4 точки
-        if len(points) != 4:
-            return False, f"Ожидалось 4 точки, получено {len(points)}"
+        if points.shape != (4, 2) or points.dtype.kind not in "iuf" or not np.isfinite(points).all():
+            return False, "Expected four finite (x, y) corners"
+        points = points.astype(np.float64, copy=False)
 
         # Проверка 2: Точки не должны быть слишком близко
         min_distance = min(h, w) * 0.05  # 5% от минимальной стороны
@@ -121,7 +127,10 @@ class Processor(Heuristics):
                 return False, f"Точка {i+1} за пределами изображения ({x:.0f}, {y:.0f})"
 
         # Проверка 4: Площадь контура должна быть разумной
-        area = cv2.contourArea(points.astype(np.float32))
+        contour = points.astype(np.float32)
+        if not cv2.isContourConvex(contour):
+            return False, "Expected a convex quadrilateral"
+        area = cv2.contourArea(contour)
         image_area = w * h
         area_ratio = area / image_area
 
@@ -133,43 +142,3 @@ class Processor(Heuristics):
 
         # Все проверки пройдены
         return True, "OK"
-
-    def _fix_duplicate_points(self, points: np.ndarray) -> np.ndarray:
-        """
-        Исправляет дублирующиеся точки (когда модель предсказывает 3 уникальные точки)
-        """
-        # Проверяем на дубликаты
-        unique_points = []
-        for point in points:
-            is_duplicate = False
-            for unique_point in unique_points:
-                if np.linalg.norm(point - unique_point) < 10:  # расстояние меньше 10 пикселей
-                    is_duplicate = True
-                    break
-            if not is_duplicate:
-                unique_points.append(point)
-
-        # Если есть дубликаты, пробуем их исправить
-        if len(unique_points) == 3:
-
-            # Сортируем уникальные точки по углу от центра
-            center = np.mean(unique_points, axis=0)
-            angles = np.arctan2(
-                [p[1] - center[1] for p in unique_points],
-                [p[0] - center[0] for p in unique_points]
-            )
-            sorted_idx = np.argsort(angles)
-            sorted_points = [unique_points[i] for i in sorted_idx]
-
-            # Создаём 4 точки, вставляя среднюю точку между соседними
-            fixed_points = []
-            for i in range(3):
-                fixed_points.append(sorted_points[i])
-                # Добавляем среднюю точку между i и i+1
-                next_point = sorted_points[(i + 1) % 3]
-                mid_point = (sorted_points[i] + next_point) / 2
-                fixed_points.append(mid_point)
-
-            return np.array(fixed_points[:4])
-
-        return points
