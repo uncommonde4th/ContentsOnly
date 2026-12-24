@@ -76,7 +76,7 @@ build_linux() {
     fi
     
     echo "🔨 Собираю Linux версию..."
-    python setup.py build
+    python freeze_linux.py build
     
     if [ -d "build" ]; then
         echo "📦 Упаковываю Linux версию..."

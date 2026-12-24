@@ -12,10 +12,10 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import cv2
-import app
-from scanner.calibration import CalibrationConfig, CalibrationManager
-from scanner.image_processor import CalibratedImageProcessor, ProcessingConfig
-from scanner.manual_crop import ManualCropManager, ManualCropConfig
+from contentsonly.gui import app
+from contentsonly.gui.calibration import CalibrationConfig, CalibrationManager
+from contentsonly.image_processor import CalibratedImageProcessor, ProcessingConfig
+from contentsonly.gui.manual_crop import ManualCropManager, ManualCropConfig
 from tools import label_images
 from tools.label_images import DataLabelingTool
 

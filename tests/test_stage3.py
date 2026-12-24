@@ -10,11 +10,11 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-import app
-from scanner.core import Processor
-from scanner.geometry import order_points
-from scanner.profile import CalibrationConfig
-from utils.safe_output import run_batch
+from contentsonly.gui import app
+from contentsonly.core.processor import Processor
+from contentsonly.core.geometry import order_points
+from contentsonly.core.profile import CalibrationConfig
+from contentsonly.io.safe_output import run_batch
 
 
 class DetectionTests(unittest.TestCase):
@@ -115,8 +115,8 @@ class BatchTests(unittest.TestCase):
                             ("process_overwrite", False), ("enable_cropping", False)):
             setattr(gui, name + "_var", Mock())
             getattr(gui, name + "_var").get.return_value = value
-        with patch("app.threading.Thread") as thread, patch("app.images", return_value=[]), \
-                patch("app.messagebox") as dialogs, patch("app.run_batch") as batch:
+        with patch("contentsonly.gui.app.threading.Thread") as thread, patch("contentsonly.gui.app.images", return_value=[]), \
+                patch("contentsonly.gui.app.messagebox") as dialogs, patch("contentsonly.gui.app.run_batch") as batch:
             batch.return_value = dict(processed=1, skipped=0, failed=0, issues=[])
             gui.start_processing()
             gui.process_output_var.get.return_value = "different"

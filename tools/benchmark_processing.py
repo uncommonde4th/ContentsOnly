@@ -6,6 +6,7 @@ import io
 import json
 import platform
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 from time import perf_counter_ns
 from types import SimpleNamespace
@@ -13,10 +14,11 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from scanner.calibration import CalibrationConfig
+if __name__ == "__main__" and find_spec("contentsonly") is None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from contentsonly.gui.calibration import CalibrationConfig
 with contextlib.redirect_stdout(sys.stderr):
-    from scanner.image_processor import CalibratedImageProcessor
+    from contentsonly.image_processor import CalibratedImageProcessor
 
 
 def cases():

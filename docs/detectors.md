@@ -1,10 +1,10 @@
 # Local document detectors
 
-With the source directory on the Python import path, create a processor once per worker. The registry imports ML libraries and verifies the required files on first use. A plain `Processor()` keeps the original heuristics-only behavior.
+Create one processor per worker. See the [public API](python-api.md) for installation and model directory precedence. The registry imports ML libraries and verifies the required files on first use. The public `contentsonly.Processor()` defaults to automatic selection and protected output. The low-level processor below retains its compatibility defaults.
 
 ```python
-from scanner.registry import Registry
-from scanner.results import Status
+from contentsonly.detectors.registry import Registry
+from contentsonly.results import Status
 
 registry = Registry()
 processor = registry.processor(model="auto", device="cpu")
@@ -18,7 +18,7 @@ elif result.status == Status.CROPPED:
 registry.bind(processor, "heuristics")
 ```
 
-The input is a decoded, correctly oriented H × W × 3 uint8 BGR array. Supply `safe=True` to apply the same protection as the desktop batch path. Array processing retains its historical unprotected default. Bounds are half-open in input pixels. Use `processor.detect(bgr)` for the detection alone. Calling both methods separately runs inference twice.
+The input is a decoded, correctly oriented H × W × 3 uint8 BGR array. Supply `safe=True` to apply the same protection as the desktop batch path. This low-level array method requires opting into protection. Bounds are half-open in input pixels. Use `processor.detect(bgr)` for the detection alone. Calling both methods separately runs inference twice.
 
 ## Choices
 
@@ -37,7 +37,7 @@ Create a local JSON manifest alongside the weights. The filename stem is the new
 from dataclasses import asdict
 from hashlib import sha256
 import json
-from scanner.registry import Registry
+from contentsonly.detectors.registry import Registry
 
 folder = Registry().directory
 spec = asdict(Registry().manifests["seg62"])
@@ -55,4 +55,4 @@ For pose use the `pose` template and the single `weights` role. Custom manifests
 
 Implement `Detector.detect(image) -> Detection` and inject it with `Processor(detector=adapter)`. Keep the input immutable. Supply a four-point `contour` in source coordinates for cropping, or `None` on a miss. For paper segmentation this rectangle encloses all valid outlines. Put polygons in `contours`, secondary boxes in `extra_boxes`, and the optional full-resolution uint8 binary mask in `mask`. Detection metadata includes method, model, version, device and optional confidence. Pose reports box confidence. Seg62 reports the mean probability over positive pixels on the unpadded network grid. These scores are not calibrated across models.
 
-For registry support add a reviewed architecture recipe and an explicit loader in `scanner.registry`. Keep model-specific inference outside the processing core. JSON cannot select an import path or execute a plugin.
+For registry support add a reviewed architecture recipe and an explicit loader in `contentsonly.detectors.registry`. Keep model-specific inference outside the processing core. JSON cannot select an import path or execute a plugin.

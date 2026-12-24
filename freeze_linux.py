@@ -18,7 +18,7 @@ build_exe_options = {
     "packages": [
         "os", "sys", "tkinter", "cv2", "numpy", "PIL", 
         "logging", "pathlib", "dataclasses", "typing",
-        "scanner", "gui", "utils"
+        "contentsonly"
     ],
     "include_files": [
         # Если папка resources существует и не пуста

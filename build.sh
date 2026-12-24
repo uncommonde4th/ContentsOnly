@@ -29,7 +29,7 @@ pip install -r requirements.txt 2>/dev/null || echo "Нет requirements.txt"
 pip install cx_Freeze
 
 # Сборка приложения
-python setup.py build
+python freeze_linux.py build
 
 # Поиск исполняемого файла
 EXE_PATH=$(find build -name "ContentsOnly" -type f 2>/dev/null | head -1)

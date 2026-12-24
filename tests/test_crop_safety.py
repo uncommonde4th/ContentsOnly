@@ -10,10 +10,10 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from scanner.core import Processor
-from scanner.image_processor import CalibratedImageProcessor, ProcessingConfig
-from scanner.manual_crop import ManualCropConfig, ManualCropManager
-from scanner.results import Detection, Status
+from contentsonly.core.processor import Processor
+from contentsonly.image_processor import CalibratedImageProcessor, ProcessingConfig
+from contentsonly.gui.manual_crop import ManualCropConfig, ManualCropManager
+from contentsonly.results import Detection, Status
 
 
 def rectangle(left, top, right, bottom):
@@ -57,7 +57,7 @@ class GuardTests(unittest.TestCase):
 
     def test_secondary_model_box_is_not_lost_or_reused(self):
         from types import SimpleNamespace
-        from scanner.neural_detector import NeuralDocumentDetector
+        from contentsonly.detectors.neural_detector import NeuralDocumentDetector
 
         points = Mock()
         points.cpu.return_value.numpy.return_value = rectangle(100, 90, 300, 390)

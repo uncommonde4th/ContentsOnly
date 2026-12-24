@@ -11,13 +11,14 @@ from itertools import permutations
 import cv2
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from tools.benchmark_processing import cases, processor, snapshot, variants
-from scanner.image_processor import CalibratedImageProcessor, ProcessingConfig
-from scanner.calibration import CalibrationConfig
-from scanner.core import Processor
-from scanner.results import Detection, Status
-from scanner.manual_crop import ManualCropConfig, ManualCropManager
-from scanner.perspective_transform import PerspectiveTransformer
+from contentsonly.image_processor import CalibratedImageProcessor, ProcessingConfig
+from contentsonly.gui.calibration import CalibrationConfig
+from contentsonly.core.processor import Processor
+from contentsonly.results import Detection, Status
+from contentsonly.gui.manual_crop import ManualCropConfig, ManualCropManager
+from contentsonly.core.perspective_transform import PerspectiveTransformer
 
 
 # OpenCV 5.1.0, original 44ac70e. Half-open pixel bounds, not human annotations.
@@ -77,9 +78,9 @@ class CoreTests(unittest.TestCase):
         code = """
 import sys
 sys.path.insert(0, 'src')
-from scanner.core import Processor
+from contentsonly.core.processor import Processor
 Processor()
-for module in ('tkinter', 'utils.safe_output', 'scanner.neural_detector', 'ultralytics', 'torch'):
+for module in ('tkinter', 'contentsonly.io.safe_output', 'contentsonly.detectors.neural_detector', 'ultralytics', 'torch'):
     assert module not in sys.modules, module
 """
         subprocess.run([sys.executable, "-c", code], check=True,
@@ -144,7 +145,7 @@ class LazyTests(unittest.TestCase):
         manual = ManualCropManager(ManualCropConfig(), config)
         manual.current_image = image
         manual.current_points = points
-        with patch("scanner.image_processor.NeuralDocumentDetector") as factory:
+        with patch("contentsonly.image_processor.NeuralDocumentDetector") as factory:
             factory.return_value.is_available = False
             manual.crop_image()
             manual.get_suggested_points()
@@ -156,7 +157,7 @@ class LazyTests(unittest.TestCase):
 
     def test_real_adapter_with_synthetic_prediction(self):
         from types import SimpleNamespace
-        from scanner.neural_detector import NeuralDocumentDetector
+        from contentsonly.detectors.neural_detector import NeuralDocumentDetector
         _, image, points = next(cases())
         keypoints = Mock()
         keypoints.cpu.return_value.numpy.return_value = np.array(points, np.float32)

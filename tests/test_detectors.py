@@ -12,14 +12,14 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-import app
-from scanner.core import Processor
-from scanner.detectors import CornerDetector
-from scanner.image_processor import CalibratedImageProcessor, ProcessingConfig
-from scanner.manual_crop import ManualCropManager, ManualCropConfig
-from scanner.outlines import paper_detection
-from scanner.registry import BUILTINS, Registry
-from scanner.results import Detection, Status
+from contentsonly.gui import app
+from contentsonly.core.processor import Processor
+from contentsonly.detectors.adapters import CornerDetector
+from contentsonly.image_processor import CalibratedImageProcessor, ProcessingConfig
+from contentsonly.gui.manual_crop import ManualCropManager, ManualCropConfig
+from contentsonly.detectors.outlines import paper_detection
+from contentsonly.detectors.registry import BUILTINS, Registry
+from contentsonly.results import Detection, Status
 
 
 class Detectors(unittest.TestCase):
@@ -49,7 +49,7 @@ class Detectors(unittest.TestCase):
         self.assertIn("sample", registry.available())
         module = Mock()
         module.PaperDetector.return_value = self.paper
-        with patch.dict(sys.modules, {"scanner.segmentation": module}):
+        with patch.dict(sys.modules, {"contentsonly.detectors.segmentation": module}):
             p = registry.processor("sample", device="cuda")
             module.PaperDetector.assert_not_called()
             for _ in range(2):
@@ -81,7 +81,7 @@ class Detectors(unittest.TestCase):
             registry = self.install()
             registry.paths("sample")[role].write_bytes(b"damaged")
             module = Mock()
-            with patch.dict(sys.modules, {"scanner.segmentation": module}):
+            with patch.dict(sys.modules, {"contentsonly.detectors.segmentation": module}):
                 result = registry.processor("sample").process(self.image, safe=True)
                 self.assertEqual(result.model, "heuristics")
                 self.assertIn("SHA-256", result.diagnostics[0].message)
@@ -92,7 +92,7 @@ class Detectors(unittest.TestCase):
         result = p.process(self.image, safe=True)
         self.assertEqual(result.model, "heuristics")
         self.assertEqual([x.code for x in result.diagnostics[:2]], ["model_unavailable"] * 2)
-        with patch.dict(sys.modules, {"scanner.segmentation": None, "torch": None}):
+        with patch.dict(sys.modules, {"contentsonly.detectors.segmentation": None, "torch": None}):
             result = self.install().processor("sample").process(self.image, safe=True)
             self.assertEqual(result.model, "heuristics")
             self.assertEqual(result.diagnostics[0].code, "model_unavailable")

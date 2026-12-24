@@ -1,0 +1,76 @@
+"""Decode one oriented raster at a time and retain only batch metadata."""
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from ..exceptions import OutputConflict, ReadError, WriteError
+from ..results import BatchReport, Diagnostic, FileAction, FileRecord, Result, Status
+from .safe_output import images
+
+Progress = Callable[[int, int, Path], None]
+EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"})
+
+
+def decode(path: Path) -> np.ndarray:
+    """Decode the first raster with OpenCV's color and EXIF orientation handling."""
+    try:
+        data = np.frombuffer(path.read_bytes(), np.uint8)
+        image = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+    except (OSError, cv2.error) as exc:
+        raise ReadError(f"Cannot read {path}: {exc}") from exc
+    if image is None:
+        raise ReadError(f"Cannot decode {path}")
+    return image
+
+
+def _entry(source: Path, destination: Path | None, process: Callable[[Path], Result]) -> FileRecord:
+    target = destination / source.name if destination is not None else None
+    if target is not None and (target.is_symlink() or target.exists()):
+        return FileRecord(source, FileAction.CONFLICT, diagnostics=(Diagnostic("output_conflict", str(target)),))
+    try:
+        result = process(source)
+    except ReadError as exc:
+        return FileRecord(source, FileAction.FAILED, diagnostics=(Diagnostic("read_error", str(exc)),))
+
+    record = FileRecord(source, FileAction.SKIPPED, result.status, source_size=result.source_size,
+                        bounds=result.bounds, diagnostics=result.diagnostics, model=result.model,
+                        version=result.version, device=result.device, confidence=result.confidence)
+    if result.needs_review:
+        return replace(record, action=FileAction.WITHHELD)
+    if result.status == Status.FAILED:
+        return replace(record, action=FileAction.FAILED)
+    if result.status != Status.CROPPED:
+        return record
+    if target is None:
+        return replace(record, action=FileAction.NOT_REQUESTED)
+    try:
+        return replace(record, action=FileAction.SAVED, output=result.save(target))
+    except WriteError as exc:
+        conflict = isinstance(exc, OutputConflict)
+        action = FileAction.CONFLICT if conflict else FileAction.FAILED
+        code = "output_conflict" if conflict else "write_error"
+        return replace(record, action=action, diagnostics=record.diagnostics + (Diagnostic(code, str(exc)),))
+
+
+def process_directory(source: Path, destination: Path | None, process: Callable[[Path], Result],
+                      progress: Progress | None) -> BatchReport:
+    """Visit direct children in name order. Model and callback errors propagate."""
+    try:
+        files = images(source, EXTENSIONS)
+    except OSError as exc:
+        raise ReadError(f"Cannot list {source}: {exc}") from exc
+    if destination is not None and source.resolve() == destination.resolve():
+        raise OutputConflict("Input and output directories must differ")
+    records = []
+    for index, path in enumerate(files, 1):
+        try:
+            record = _entry(path, destination, process)
+        except OSError as exc:
+            record = FileRecord(path, FileAction.FAILED, diagnostics=(Diagnostic("file_error", str(exc)),))
+        records.append(record)
+        if progress is not None:
+            progress(index, len(files), path)
+    return BatchReport(tuple(records))
