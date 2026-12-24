@@ -1,4 +1,6 @@
-from utils.safe_output import images, read_frame, save_image
+import shutil
+
+from utils.safe_output import images, publish, read_frame, save_image
 from . import geometry
 import cv2
 import numpy as np
@@ -56,6 +58,8 @@ class ManualCropManager:
     
     def __init__(self, manual_crop_config: ManualCropConfig, calibration_config: Optional[CalibrationConfig] = None, calibration_manager=None):
         self._hint_processor = None
+        self.hint_source = ""
+        self.processing_config = None
         self.config = manual_crop_config
         self.calibration_config = calibration_config
         self.calibration_manager = calibration_manager  # Менеджер калибровки для работы с ячейками
@@ -79,7 +83,11 @@ class ManualCropManager:
         self.save_warning = None
         self.originals = set()
 
-    def load_images_from_folder(self, folder_path: str) -> bool:
+        self.review = []
+
+    def _reset_queue(self):
+        self.review = []
+        self.originals = set()
         self.current_index = 0
         self.current_image = None
         self.clear_points()
@@ -88,6 +96,16 @@ class ManualCropManager:
         self.revisited.clear()
         self.read_errors.clear()
         self.image_paths = []
+
+    def load_review(self, entries):
+        """Use cached source-coordinate proposals, without rerunning detection."""
+        self._reset_queue()
+        self.review = list(entries)
+        self.image_paths = [entry["path"] for entry in self.review]
+        self.originals = {Path(path).resolve() for path in self.image_paths}
+
+    def load_images_from_folder(self, folder_path: str) -> bool:
+        self._reset_queue()
         try:
             self.image_paths = [str(p) for p in images(folder_path, {".jpg", ".jpeg"})]
             self.originals = {Path(p).resolve() for p in self.image_paths}
@@ -107,10 +125,15 @@ class ManualCropManager:
         image = read_frame(path, self.read_errors)
         if image is None:
             return None
+        if self.review and tuple(self.review[index]["source_size"]) != image.shape[1::-1]:
+            self.read_errors.append(f"{path}: размеры изображения изменились")
+            return None
         self.current_image = image
         self.current_index = index
         self.skipped_indices.discard(index)
         self.clear_points()
+        if self.review:
+            self.set_points(self.get_suggested_points())
         return image, Path(path).name
 
     def get_next_image(self) -> Optional[Tuple[np.ndarray, str]]:
@@ -454,6 +477,11 @@ class ManualCropManager:
                 cv2.fillPoly(overlay, [points], (0, 255, 0))
                 cv2.addWeighted(overlay, 0.2, image, 0.8, 0, image)
         
+        if self.review and len(self.current_points) == 4:
+            # Show the exact saved rectangle after moving an individual corner.
+            x, y, w, h = cv2.boundingRect(points)
+            cv2.rectangle(image, (x, y), (x + w - 1, y + h - 1), (0, 215, 255), 7)
+
         # Рисуем точки с улучшенным визуальным отображением (увеличенные размеры)
         for i, (x, y) in enumerate(self.current_points):
             # Определяем цвет и размер точки (увеличено еще больше)
@@ -507,7 +535,27 @@ class ManualCropManager:
         if self.current_image is None or len(self.current_points) != 4:
             return None
         
+        if self.review:
+            x, y, w, h = cv2.boundingRect(np.asarray(self.current_points, dtype=np.int32))
+            if w < 2 or h < 2 or x < 0 or y < 0 or x + w > self.current_image.shape[1] or y + h > self.current_image.shape[0]:
+                raise ValueError("Недопустимая рамка")
+            return self.current_image[y:y + h, x:x + w]
         return geometry.rectangular_crop(self.current_image, self.current_points)
+
+    def save_full_frame(self, output_path, overwrite=False):
+        """Confirm the original frame without lossy conversion or calibration."""
+        source = self.current_path
+        if source is None:
+            self.last_error = "Нет текущего изображения"
+            return False
+        self.save_warning = None
+        try:
+            publish(output_path, self.originals, overwrite, lambda temp: shutil.copyfile(source, temp))
+        except Exception as exc:
+            self.last_error = str(exc)
+            return False
+        self.mark_saved()
+        return True
 
     def save_crop(self, output_path: str, jpeg_quality: int = 85, overwrite=False) -> bool:
         self.last_error = self.save_warning = None
@@ -523,6 +571,10 @@ class ManualCropManager:
         except Exception as exc:
             self.last_error = str(exc)
             return False
+
+        if self.review:
+            self.mark_saved()
+            return True
 
         try:
             self._record_sample()
@@ -582,15 +634,27 @@ class ManualCropManager:
         
         h, w = self.current_image.shape[:2]
         
+        if self.review:
+            x0, y0, x1, y1 = self.review[self.current_index]["bounds"]
+            return [(x0, y0), (x1 - 1, y0), (x1 - 1, y1 - 1), (x0, y1 - 1)]
+
         print("🔍 Анализ изображения для подсказки обрезки...")
         
         try:
+            self.hint_source = ""
+            config = self.processing_config or ProcessingConfig(model=None)
             if self._hint_processor is None:
-                self._hint_processor = CalibratedImageProcessor(ProcessingConfig(), self.calibration_config)
+                self._hint_processor = CalibratedImageProcessor(config, self.calibration_config)
             processor = self._hint_processor
-            if self.calibration_config and self.calibration_config.calibrated:
-                processor.calibration_config = self.calibration_config
-                contour = processor.find_document_auto(self.current_image)
+            if self.processing_config or (self.calibration_config and self.calibration_config.calibrated):
+                if self.calibration_config:
+                    processor.calibration_config = self.calibration_config
+                detection = processor.detect(self.current_image)
+                contour = detection.contour
+                notes = " · ".join(note.message or note.code for note in detection.diagnostics)
+                self.hint_source = f"Подсказка: {detection.model or detection.method}"
+                if notes:
+                    self.hint_source += f" · {notes}"
             else:
                 contour = processor._find_with_relaxed_constraints(self.current_image)
                 if contour is None:
@@ -614,6 +678,7 @@ class ManualCropManager:
         print("   Используем историю как fallback...")
         historical_points = self.config.get_suggested_points((w, h))
         if historical_points:
+            self.hint_source = "Подсказка из истории. " + self.hint_source
             print(f"   ✅ Используем точки из истории: {historical_points}")
         else:
             print("   ❌ Подсказка недоступна")

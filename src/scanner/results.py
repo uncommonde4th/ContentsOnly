@@ -10,6 +10,7 @@ from .geometry import Bounds
 
 class Status(str, Enum):
     CROPPED = "cropped"
+    NEEDS_REVIEW = "needs_review"
     UNCHANGED = "unchanged"
     NOT_FOUND = "not_found"
     FAILED = "failed"
@@ -26,6 +27,13 @@ class Detection:
     contour: Optional[np.ndarray]
     method: Optional[str] = None
     diagnostics: Tuple[Diagnostic, ...] = ()
+    extra_boxes: Tuple[Tuple[float, float, float, float], ...] = ()
+    contours: Tuple[np.ndarray, ...] = ()
+    mask: Optional[np.ndarray] = None
+    confidence: Optional[float] = None
+    model: Optional[str] = None
+    version: Optional[str] = None
+    device: Optional[str] = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -37,6 +45,10 @@ class Result:
     method: Optional[str] = None
     corners: Optional[np.ndarray] = None
     diagnostics: Tuple[Diagnostic, ...] = ()
+    model: Optional[str] = None
+    version: Optional[str] = None
+    confidence: Optional[float] = None
+    device: Optional[str] = None
 
     def map_to_source(self, x, y):
         """Map a point in a rectangular output back into the decoded input."""

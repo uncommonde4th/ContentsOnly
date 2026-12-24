@@ -9,11 +9,14 @@ from . import geometry
 from .core import Processor
 from .neural_detector import NeuralDocumentDetector
 from .results import Detection
+from .registry import Registry
 
 
 class ProcessingConfig:
     """Простая конфигурация обработки"""
-    def __init__(self):
+    def __init__(self, model="auto", device="cpu"):
+        self.model = model
+        self.device = device
         self.jpeg_quality = 95
 
 class CalibratedImageProcessor(Processor):
@@ -22,11 +25,14 @@ class CalibratedImageProcessor(Processor):
     def __init__(self, processing_config: ProcessingConfig, calibration_config):
         self.processing_config = processing_config
         super().__init__(calibration_config)
+        if processing_config.model is not None:
+            Registry().bind(self, processing_config.model, processing_config.device)
 
     def _get_detector(self):
-        if self.neural_detector is None:
+        # Standalone manual sessions created without application settings.
+        if self.neural_detector is None and self.processing_config.model is None:
             self.neural_detector = NeuralDocumentDetector()
-        return self.neural_detector
+        return super()._get_detector()
 
     def crop_with_calibration(self, image: np.ndarray) -> Optional[np.ndarray]:
         """Keep legacy exception propagation and view semantics."""
@@ -182,7 +188,11 @@ class CalibratedImageProcessor(Processor):
                     profile = calibration_manager.get_best_calibration_for_image(image)
                     if profile is not None:
                         self.calibration_config = profile
-                return self.process_single_image_from_array(image, path)
+                detection = self.find_document_auto(image, details=True)
+                # Legacy custom finders can supply a raw contour instead.
+                if not isinstance(detection, Detection):
+                    detection = Detection(detection)
+                return self._process_detection(image, detection, safe=True, copy=False)
             finally:
                 self.calibration_config = original
 

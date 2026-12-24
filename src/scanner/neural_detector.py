@@ -25,6 +25,8 @@ class NeuralDocumentDetector:
         self.logger = logging.getLogger(__name__)
         self.last_error = None
         self.last_method = None
+        self.last_regions = ()
+        self.last_confidence = None
         self.model = None
         self.device = device
         self.is_available = False
@@ -82,18 +84,27 @@ class NeuralDocumentDetector:
             np.ndarray: 4 точки (4, 2) в порядке [top-left, top-right, bottom-right, bottom-left]
             или None если документ не найден
         """
+        self.last_regions = ()
+        self.last_confidence = None
         if not self.is_available or self.model is None:
             return None
         
         self.last_error = self.last_method = None
         try:
             # Инференс модели
-            results = self.model(image, verbose=False, conf=conf_threshold)
+            results = self.model(image, verbose=False, conf=conf_threshold, device=getattr(self, "device", "cpu"))
             
             if len(results) == 0:
                 return None
             
             result = results[0]
+            boxes = getattr(result, "boxes", None)
+            if boxes is not None and len(boxes) and getattr(boxes, "conf", None) is not None:
+                self.last_confidence = float(boxes.conf[0])
+            if boxes is not None and len(boxes) > 1:
+                # Keep secondary boxes from this forward pass for joint review.
+                self.last_regions = tuple(tuple(map(float, box)) for box in
+                                          boxes.xyxy[1:].cpu().numpy())
             
             # Проверяем наличие keypoints (для YOLO-pose)
             if hasattr(result, 'keypoints') and result.keypoints is not None:

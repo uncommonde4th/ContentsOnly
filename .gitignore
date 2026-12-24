@@ -222,3 +222,6 @@ build_venv/
 *.temp
 ~*
 release/
+
+# Local model installations (never distribute)
+/.contentsonly-models/

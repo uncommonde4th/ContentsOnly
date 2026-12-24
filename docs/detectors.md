@@ -1,0 +1,58 @@
+# Local document detectors
+
+With the source directory on the Python import path, create a processor once per worker. The registry imports ML libraries and verifies the required files on first use. A plain `Processor()` keeps the original heuristics-only behavior.
+
+```python
+from scanner.registry import Registry
+from scanner.results import Status
+
+registry = Registry()
+processor = registry.processor(model="auto", device="cpu")
+result = processor.process(bgr, safe=True)
+print(result.model, result.version, result.device, result.diagnostics)
+if result.status == Status.NEEDS_REVIEW:
+    print("Review proposal", result.bounds)  # No output pixels
+elif result.status == Status.CROPPED:
+    crop = result.image
+
+registry.bind(processor, "heuristics")
+```
+
+The input is a decoded, correctly oriented H × W × 3 uint8 BGR array. Supply `safe=True` to apply the same protection as the desktop batch path. Array processing retains its historical unprotected default. Bounds are half-open in input pixels. Use `processor.detect(bgr)` for the detection alone. Calling both methods separately runs inference twice.
+
+## Choices
+
+- `auto` tries Seg62, YOLO Pose, then CPU heuristics. The built-in Seg62 pair is local only. Its files are `.contentsonly-models/pilot44.pt` and `.contentsonly-models/seg62.pt` under the source checkout. The default pose file is `models/doc_detector.pt`. The registry accepts alternate `directory` and `pose_directory` paths.
+- `seg62`, `pose` or a custom ID selects one ML adapter with a CPU heuristic fallback. Select `heuristics` for direct CPU operation without torch or Ultralytics. CPU is the default. CUDA requires a compatible runtime and hardware.
+- `registry.manifests` exposes the configured recipes. `available()` checks file presence only. Loading checks every declared SHA-256 before constructing an adapter. Providers and failures are cached per selection. Rebind after installing or repairing files. Unknown IDs raise an error. Rejected JSON manifests appear in `registry.errors`.
+- Check `result.model` and diagnostic codes such as `model_unavailable`, `model_miss` and `inference_error`. An inference exception requires review in safe mode. An invalid paper mask retains a full-frame review proposal. Batch statistics include model counts and per-file fallback records when applicable.
+
+## Adding compatible weights
+
+Only install trusted checkpoints. A digest from the same source as the checkpoint detects accidental changes but does not establish trust. The Ultralytics checkpoint loader can deserialize Python objects. The paper decoder uses a strict tensor state dictionary.
+
+Create a local JSON manifest alongside the weights. The filename stem is the new ID. Use lowercase letters, digits, underscores and hyphens. The example assumes both files already exist and their provenance has been checked.
+
+```python
+from dataclasses import asdict
+from hashlib import sha256
+import json
+from scanner.registry import Registry
+
+folder = Registry().directory
+spec = asdict(Registry().manifests["seg62"])
+spec.update(name="Paper candidate", version="1", origin="Local training", license="Local only")
+for role, filename in {"encoder": "encoder.pt", "decoder": "decoder.pt"}.items():
+    spec["files"][role] = [filename, sha256((folder / filename).read_bytes()).hexdigest()]
+with (folder / "candidate.json").open("x", encoding="utf-8") as stream:
+    json.dump(spec, stream, indent=2)
+processor = Registry().processor("candidate")
+```
+
+For pose use the `pose` template and the single `weights` role. Custom manifests cannot override built-ins or change a recipe. Restart the desktop client to refresh the list. Auto selection stays pinned to built-in IDs.
+
+## Adapter contract
+
+Implement `Detector.detect(image) -> Detection` and inject it with `Processor(detector=adapter)`. Keep the input immutable. Supply a four-point `contour` in source coordinates for cropping, or `None` on a miss. For paper segmentation this rectangle encloses all valid outlines. Put polygons in `contours`, secondary boxes in `extra_boxes`, and the optional full-resolution uint8 binary mask in `mask`. Detection metadata includes method, model, version, device and optional confidence. Pose reports box confidence. Seg62 reports the mean probability over positive pixels on the unpadded network grid. These scores are not calibrated across models.
+
+For registry support add a reviewed architecture recipe and an explicit loader in `scanner.registry`. Keep model-specific inference outside the processing core. JSON cannot select an import path or execute a plugin.

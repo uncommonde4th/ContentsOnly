@@ -12,14 +12,28 @@ import numpy as np
 from utils.safe_output import images, run_batch
 from scanner.calibration import CalibrationManager, CalibrationConfig
 from scanner.image_processor import CalibratedImageProcessor, ProcessingConfig
+from scanner.registry import Registry
 from scanner.manual_crop import ManualCropManager, ManualCropConfig
 
 COPY_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"}
 
 
+REVIEW_MESSAGES = {
+    "multiple_predictions": "несколько объектов модели",
+    "multiple_regions": "несколько областей",
+    "detector_disagreement": "расхождение рамок",
+    "frame_edge": "край кадра",
+    "possible_text_outside": "возможен текст за рамкой",
+    "uncertain_background": "неясные границы листа",
+    "missing_document": "нет надёжной рамки",
+    "unreliable_prediction": "ошибка детектора",
+}
+
+
 class DocumentScannerApp:
     def __init__(self):
         self.processing = False
+        self.review_batches = []
         self.processing_config = ProcessingConfig()
         self.calibration_config = CalibrationConfig()
         self.calibration_manager = CalibrationManager(self.calibration_config)
@@ -28,6 +42,7 @@ class DocumentScannerApp:
         # Ручная обрезка
         self.manual_crop_config = ManualCropConfig()
         self.manual_crop_manager = ManualCropManager(self.manual_crop_config, self.calibration_config, self.calibration_manager)
+        self.manual_crop_manager.processing_config = self.processing_config
         self.current_manual_crop_image = None
         
         self.setup_gui()
@@ -156,6 +171,9 @@ class DocumentScannerApp:
         ttk.Button(top_frame, text="🔄 Загрузить изображения", 
                   command=self.load_manual_crop_images).grid(row=5, column=0, columnspan=3, pady=10)
         
+        ttk.Button(top_frame, text="Проверить очередь", command=self.open_review).grid(
+            row=5, column=3, padx=5)
+
         # Область изображения
         self.manual_crop_image_frame = ttk.Frame(self.manual_crop_frame)
         self.manual_crop_image_frame.pack(fill='both', expand=True, padx=10, pady=10)
@@ -171,7 +189,7 @@ class DocumentScannerApp:
         
         # Нижняя панель управления
         bottom_frame = ttk.Frame(self.manual_crop_frame)
-        bottom_frame.pack(fill='x', padx=10, pady=10)
+        bottom_frame.pack(fill='x', padx=10, pady=10, side='bottom', before=self.manual_crop_image_frame)
         
         self.manual_crop_status_var = tk.StringVar(value="Выберите папку и загрузите изображения")
         ttk.Label(bottom_frame, textvariable=self.manual_crop_status_var).grid(row=0, column=0, columnspan=3, sticky='w')
@@ -194,6 +212,10 @@ class DocumentScannerApp:
         ttk.Button(button_frame, text="⏭️ Следующее", 
                   command=self.next_manual_crop_image).grid(row=1, column=2, padx=5, pady=5)
     
+        self.full_frame_btn = ttk.Button(button_frame, text="Сохранить полный кадр",
+                                         command=lambda: self.save_manual_crop(full_frame=True))
+        self.full_frame_btn.grid(row=2, column=1, pady=4)
+
     def setup_processing_tab(self):
         """Настраивает вкладку обработки"""
         main_frame = ttk.Frame(self.processing_frame, padding="20")
@@ -215,6 +237,20 @@ class DocumentScannerApp:
                        variable=self.enable_cropping_var,
                        command=self.on_cropping_toggle).grid(row=2, column=0, columnspan=3, pady=5, sticky='w')
         
+        registry = Registry()
+        self.model_keys = ["auto", *registry.available()]
+        labels = ["Авто · Seg62 → YOLO Pose → эвристики"]
+        labels.extend(f"{registry.manifests[key].name} ({key})" for key in self.model_keys[1:])
+        ttk.Label(main_frame, text="Детектор документа").grid(row=6, column=0, sticky="w")
+        self.model_choice = ttk.Combobox(main_frame, values=labels, state="readonly", width=42)
+        self.model_choice.current(0)
+        self.model_choice.grid(row=6, column=1, pady=5)
+        self.model_choice.bind("<<ComboboxSelected>>", self.select_model)
+        self.model_status = tk.StringVar(value=" ".join(
+            f"{path} — {reason}" for path, reason in registry.errors.items()))
+        ttk.Label(main_frame, textvariable=self.model_status, wraplength=680).grid(
+            row=11, column=0, columnspan=3, sticky="w")
+
         # Статус калибровки
         self.process_status_var = tk.StringVar(value="❌ Калибровка не выполнена")
         ttk.Label(main_frame, textvariable=self.process_status_var, font=("Arial", 10)).grid(row=3, column=0, columnspan=3, pady=10)
@@ -247,18 +283,27 @@ class DocumentScannerApp:
         
         self.process_btn = ttk.Button(main_frame, text="🚀 НАЧАТЬ ОБРАБОТКУ", 
                                     command=self.start_processing)
-        self.process_btn.grid(row=6, column=0, columnspan=3, pady=20)
+        self.process_btn.grid(row=7, column=0, columnspan=3, pady=20)
         
+        self.review_btn = ttk.Button(main_frame, text="Проверить очередь", command=self.open_review,
+                                     state="disabled")
+        self.review_btn.grid(row=12, column=0, columnspan=3, pady=8)
+
         # Прогресс-бар
         self.progress_var = tk.StringVar(value="")
-        ttk.Label(main_frame, textvariable=self.progress_var).grid(row=7, column=0, columnspan=3, pady=5)
+        ttk.Label(main_frame, textvariable=self.progress_var).grid(row=8, column=0, columnspan=3, pady=5)
         
         self.progress_bar = ttk.Progressbar(main_frame, mode='determinate')
-        self.progress_bar.grid(row=8, column=0, columnspan=3, sticky='ew', padx=20, pady=5)
+        self.progress_bar.grid(row=9, column=0, columnspan=3, sticky='ew', padx=20, pady=5)
         
         self.progress_filename_var = tk.StringVar(value="")
-        ttk.Label(main_frame, textvariable=self.progress_filename_var, font=("Arial", 9)).grid(row=9, column=0, columnspan=3, pady=2)
+        ttk.Label(main_frame, textvariable=self.progress_filename_var, font=("Arial", 9)).grid(row=10, column=0, columnspan=3, pady=2)
     
+    def select_model(self, event=None):
+        self.processing_config.model = self.model_keys[self.model_choice.current()]
+        self.manual_crop_manager._hint_processor = None
+        self.model_status.set("")
+
     def on_cropping_toggle(self):
         self.update_calibration_status()
 
@@ -487,6 +532,8 @@ class DocumentScannerApp:
                 return
 
             self.processing = False
+            if crop:
+                self.model_choice.config(state="readonly")
             self.update_calibration_status()
             self.progress_var.set("")
             self.progress_filename_var.set("")
@@ -498,8 +545,21 @@ class DocumentScannerApp:
             stats = value
             action = "Обрезано" if crop else "Скопировано или перекодировано"
             success_message = f"{action}: {stats['processed']} файлов\nОшибок: {stats['failed']}"
+            if stats.get("models"):
+                used = ", ".join(f"{name} × {count}" for name, count in stats["models"].items())
+                detail = f"Использовано: {used}"
+                reasons = dict.fromkeys(note["message"] or note["code"] for note in stats.get("fallbacks", []))
+                if reasons:
+                    detail += "\nПереход на резерв: " + " · ".join(list(reasons)[:3])
+                self.model_status.set(detail)
+                success_message += "\n" + detail
             if stats["skipped"]:
                 success_message += f"\nПропущено: {stats['skipped']}"
+            if stats.get("review"):
+                self.review_batches.append((stats["review"], source, output, config.jpeg_quality))
+                self.review_btn.config(state="normal")
+                success_message += (f"\nТребуют проверки: {len(stats['review'])}. Файлы не записаны."
+                                    "\nНажмите «Проверить очередь» до закрытия программы.")
             if stats["issues"]:
                 for issue in stats["issues"]:
                     print(f"{issue['file']}: {issue['reason']}")
@@ -507,12 +567,15 @@ class DocumentScannerApp:
                     f"{issue['file']}: {issue['reason']}" for issue in stats["issues"][:10])
                 if len(stats["issues"]) > 10:
                     success_message += f"\nЕщё сообщений: {len(stats['issues']) - 10}"
-            notify = messagebox.showwarning if stats["issues"] else messagebox.showinfo
+            notify = messagebox.showwarning if stats["issues"] or stats.get("review") or stats.get("fallbacks") else messagebox.showinfo
             notify("Обработка завершена",
                               f"{success_message}\n"
                               f"Папка с результатами:\n{output}")
 
         self.processing = True
+        if crop:
+            self.model_choice.config(state="disabled")
+            self.model_status.set("")
         self.update_calibration_status()
         self.progress_bar["value"] = 0
         self.progress_var.set("Обработка...")
@@ -527,6 +590,32 @@ class DocumentScannerApp:
         return run_batch(files, output_folder, None, self.process_compression_var.get(),
                          overwrite, progress_callback)
 
+    def open_review(self):
+        manager = self.manual_crop_manager
+        if manager.review and len(manager.saved_indices) < len(manager.review):
+            self.notebook.select(self.manual_crop_frame)
+            if manager.current_path is None:
+                manager.current_index = 0
+                manager.skipped_indices.clear()
+                manager.revisited.clear()
+                self._show_manual(manager.get_next_image())
+            return
+        if not self.review_batches:
+            messagebox.showinfo("Проверка", "Очередь пуста")
+            return
+        if manager.current_path and not messagebox.askyesno(
+                "Проверка", "Заменить текущий ручной список? Несохранённые точки будут потеряны."):
+            return
+        entries, source, output, quality = self.review_batches.pop(0)
+        manager.load_review(entries)
+        self.manual_crop_input_var.set(source)
+        self.manual_crop_output_var.set(output)
+        self.manual_crop_compression_var.set(quality)
+        self.manual_crop_overwrite_var.set(False)
+        self.notebook.select(self.manual_crop_frame)
+        self.root.update_idletasks()
+        self._show_manual(manager.get_next_image())
+
     def load_manual_crop_images(self):
         """Загружает изображения для ручной обрезки"""
         if not self.manual_crop_input_var.get():
@@ -534,6 +623,9 @@ class DocumentScannerApp:
             return
         
         manager = self.manual_crop_manager
+        if manager.review and len(manager.saved_indices) < len(manager.review):
+            if not messagebox.askyesno("Проверка", "Удалить текущую очередь без сохранения оставшихся снимков?"):
+                return
         if manager.load_images_from_folder(self.manual_crop_input_var.get()):
             self._show_manual(manager.get_next_image())
         else:
@@ -561,6 +653,8 @@ class DocumentScannerApp:
             self.current_manual_crop_image = None
             self.manual_crop_canvas.delete("all")
             summary = f"Конец списка. Сохранено: {current}/{total}"
+            if manager.review and current == total and not self.review_batches:
+                self.review_btn.config(state="disabled")
             self.manual_crop_status_var.set(summary)
             messagebox.showinfo("Информация", summary)
             return
@@ -568,6 +662,14 @@ class DocumentScannerApp:
         image, filename = result
         self.current_manual_crop_image = image
         self.display_manual_crop_image(image)
+        if manager.review:
+            entry = manager.review[manager.current_index]
+            codes = entry["reasons"]
+            reasons = ", ".join(REVIEW_MESSAGES[c] for c in codes if c in REVIEW_MESSAGES)
+            self.manual_crop_status_var.set(
+                f"Проверка {current + 1}/{total} · {filename} · {entry.get('model') or ''} · {reasons}\n"
+                "Жёлтая рамка будет сохранена. Исправьте её или сохраните полный кадр.")
+            return
         if self.hint_enabled_var.get():
             def suggest():
                 if (manager.current_image is image and self.hint_enabled_var.get()
@@ -705,6 +807,9 @@ class DocumentScannerApp:
             return
         
         suggested_points = self.manual_crop_manager.get_suggested_points()
+        manager = self.manual_crop_manager
+        if not manager.review and manager.hint_source:
+            self.manual_crop_status_var.set(manager.hint_source)
         if suggested_points:
             self.manual_crop_manager.set_points(suggested_points)
             self.display_manual_crop_image(self.current_manual_crop_image)
@@ -720,9 +825,9 @@ class DocumentScannerApp:
                 # Если точки уже есть, переприменяем подсказку
                 self.apply_hint()
     
-    def save_manual_crop(self):
+    def save_manual_crop(self, full_frame=False):
         """Сохраняет обрезанное изображение"""
-        if len(self.manual_crop_manager.current_points) != 4:
+        if not full_frame and len(self.manual_crop_manager.current_points) != 4:
             messagebox.showerror("Ошибка", "Нужно отметить 4 точки для сохранения!")
             return
         
@@ -739,7 +844,11 @@ class DocumentScannerApp:
         if not overwrite and target.exists():
             messagebox.showwarning("Пропущено", f"Файл уже существует: {target.name}")
             return
-        if not manager.save_crop(target, self.manual_crop_compression_var.get(), overwrite):
+        if full_frame:
+            saved = manager.save_full_frame(target, overwrite)
+        else:
+            saved = manager.save_crop(target, self.manual_crop_compression_var.get(), overwrite)
+        if not saved:
             messagebox.showerror("Ошибка", manager.last_error)
             return
         if manager.save_warning:

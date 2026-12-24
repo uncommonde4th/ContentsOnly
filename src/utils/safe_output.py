@@ -6,6 +6,8 @@ from pathlib import Path
 
 import cv2
 
+from scanner.results import Result, Status
+
 
 def images(folder, extensions):
     root = Path(folder)
@@ -65,11 +67,11 @@ def save_image(target, image, quality, originals, overwrite=False):
 
 
 def run_batch(files, output, transform, quality, overwrite, progress):
-    """Transform returns an array or None for a miss. Copy non-JPEGs in copy mode."""
+    """Transform returns a Result, an array or None for a miss. Copy non-JPEGs in copy mode."""
     if not files:
         raise ValueError("Нет подходящих изображений во входной папке")
     originals = {p.resolve() for p in files}
-    stats = dict(total=len(files), processed=0, failed=0, skipped=0, issues=[])
+    stats = dict(total=len(files), processed=0, failed=0, skipped=0, needs_review=0, review=[], issues=[])
     for index, source in enumerate(files, 1):
         target = Path(output) / source.name
         reason = None
@@ -77,18 +79,40 @@ def run_batch(files, output, transform, quality, overwrite, progress):
             check_target(target, originals, overwrite)
             if transform is None and source.suffix.lower() not in {".jpg", ".jpeg"}:
                 publish(target, originals, overwrite, lambda temp: shutil.copy2(source, temp))
+                status = "processed"
             else:
                 image = cv2.imread(str(source))
                 if image is None:
                     raise OSError("Не удалось прочитать изображение")
                 result = transform(image, str(source)) if transform else image
-                if result is None:
-                    reason = "Документ не найден, файл не записан"
-                elif transform is not None and result.shape[:2] == image.shape[:2]:
-                    reason = "Рамка охватывает весь кадр, файл не записан"
+                if isinstance(result, Result) and result.model:
+                    counts = stats.setdefault("models", {})
+                    counts[result.model] = counts.get(result.model, 0) + 1
+                    for note in result.diagnostics:
+                        if note.code in ("model_unavailable", "model_miss", "inference_error"):
+                            stats.setdefault("fallbacks", []).append({
+                                "file": source.name, "model": result.model,
+                                "code": note.code, "message": note.message,
+                            })
+                if isinstance(result, Result) and result.status == Status.NEEDS_REVIEW:
+                    stats["review"].append({
+                        "path": str(source.absolute()), "bounds": result.bounds,
+                        "source_size": result.source_size, "model": result.model,
+                        "reasons": [note.code for note in result.diagnostics],
+                    })
+                    status = "needs_review"
                 else:
-                    save_image(target, result, quality, originals, overwrite)
-            status = "skipped" if reason else "processed"
+                    if isinstance(result, Result):
+                        if result.status == Status.FAILED:
+                            raise ValueError(str(result.diagnostics))
+                        result = result.image
+                    if result is None:
+                        reason = "Документ не найден, файл не записан"
+                    elif transform is not None and result.shape[:2] == image.shape[:2]:
+                        reason = "Рамка охватывает весь кадр, файл не записан"
+                    else:
+                        save_image(target, result, quality, originals, overwrite)
+                    status = "skipped" if reason else "processed"
         except ExistingOutput as exc:
             status, reason = "skipped", str(exc)
         except Exception as exc:
