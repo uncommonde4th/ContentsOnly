@@ -76,6 +76,17 @@ def save_image(target, image, quality, originals, overwrite=False, *, before_pub
     publish(target, originals, overwrite, write, before_publish=before_publish)
 
 
+def read_image(path):
+    """Keep OpenCV file access for ASCII paths and decode Unicode paths from bytes."""
+    if not str(path).isascii():
+        from .files import decode
+        return decode(Path(path))
+    image = cv2.imread(str(path))
+    if image is None:
+        raise OSError(f"Cannot read image: {path}")
+    return image
+
+
 def run_batch(files, output, transform, quality, overwrite, progress):
     """Transform returns a Result, an array or None for a miss. Copy non-JPEGs in copy mode."""
     if not files:
@@ -91,9 +102,7 @@ def run_batch(files, output, transform, quality, overwrite, progress):
                 publish(target, originals, overwrite, lambda temp: shutil.copy2(source, temp))
                 status = "processed"
             else:
-                image = cv2.imread(str(source))
-                if image is None:
-                    raise OSError("Не удалось прочитать изображение")
+                image = read_image(source)
                 result = transform(image, str(source)) if transform else image
                 if isinstance(result, Result) and result.model:
                     counts = stats.setdefault("models", {})
@@ -137,10 +146,7 @@ def run_batch(files, output, transform, quality, overwrite, progress):
 
 def read_frame(path, errors):
     try:
-        frame = cv2.imread(str(path))
-        if frame is None:
-            raise OSError("Не удалось прочитать изображение")
-        return frame
+        return read_image(path)
     except Exception as exc:
         errors.append(f"{Path(path).name}: {exc}")
         return None

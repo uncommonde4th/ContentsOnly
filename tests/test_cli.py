@@ -1,7 +1,6 @@
 """Integration tests with real subprocess streams and synthetic document photographs."""
 from dataclasses import asdict
 from datetime import datetime
-import errno
 import json
 import os
 from pathlib import Path
@@ -175,7 +174,7 @@ sys.addaudithook(audit)
             self.invoke("analyze", self.page, "--report", path, "--json", code=7)
 
     def test_no_hard_links(self):
-        with patch("os.link", side_effect=OSError(errno.EOPNOTSUPP, "unsupported")):
+        with patch("os.link", side_effect=OSError("unsupported")):
             with self.assertRaisesRegex(WriteError, "hard links"):
                 save_report(self.report, {}, self.page, None)
         self.assertFalse(self.report.exists())
@@ -229,9 +228,9 @@ Processor.process = process
 
     def test_publication_not_supported(self):
         (self.home / "sitecustomize.py").write_text("""
-import errno, os
+import os
 def denied(*args, **kwargs):
-    raise OSError(errno.EOPNOTSUPP, "unsupported")
+    raise OSError("unsupported")
 os.link = denied
 """)
         doc, err = self.invoke("crop", self.page, "-o", self.output, "--json", code=3)

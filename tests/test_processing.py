@@ -199,7 +199,9 @@ class Integration(unittest.TestCase):
             src.mkdir()
             _, image, _ = next(cases())
             path = src / "Лист__01.PNG"
-            self.assertTrue(cv2.imwrite(str(path), image))
+            ok, data = cv2.imencode(".png", image)
+            self.assertTrue(ok)
+            path.write_bytes(data.tobytes())
             self.assertTrue(cv2.imwrite(str(src / "blank.png"), np.full_like(image, 36)))
             raw = path.read_bytes()
             # Disable model initialization explicitly, even on a workstation with weights.
@@ -210,7 +212,8 @@ class Integration(unittest.TestCase):
             self.assertEqual(repeat["skipped"], 2)
             self.assertFalse((dst / "blank.png").exists())
             self.assertEqual(raw, path.read_bytes())
-            np.testing.assert_array_equal(cv2.imread(str(dst / path.name)), image[24:456, 78:562])
+            saved = np.frombuffer((dst / path.name).read_bytes(), dtype=np.uint8)
+            np.testing.assert_array_equal(cv2.imdecode(saved, cv2.IMREAD_COLOR), image[24:456, 78:562])
 
     def test_calibration_and_early_exit(self):
         _, image, pts = next(cases())

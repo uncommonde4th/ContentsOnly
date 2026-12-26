@@ -85,25 +85,53 @@ def check_cli(python: Path, folder: Path, env: dict[str, str]) -> None:
     page = folder / "Лист.png"
     doc = json.loads(run(console, "analyze", page, "--json", "--model", "heuristics"))
     assert doc["summary"]["saved"] == 0 and not list(work.iterdir())
+    models = json.loads(run(console, "models", "--json"))
+    assert any(model["id"] == "heuristics" for model in models["models"])
+    assert json.loads(run(console, "crop", page, "-o", "crop.png", "--model", "heuristics",
+                          "--json"))["summary"]["saved"] == 1
+    assert (work / "crop.png").is_file()
+    source = work / "input"
+    source.mkdir()
+    (source / page.name).write_bytes(page.read_bytes())
+    batch = json.loads(run(console, "batch", source, "-o", "output", "--model", "heuristics",
+                           "--session", "work.db", "--json"))
+    assert batch["summary"]["saved"] == 1 and (work / "output" / page.name).is_file()
+    assert json.loads(run(console, "resume", "work.db", "--json"))["items"] == batch["items"]
     print("Verified both CLI entry points", version)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
-    parser.add_argument("sdist", type=Path)
+    parser.add_argument("sdist", type=Path, nargs="?")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--archives-only", action="store_true", help="Check distribution contents only.")
+    mode.add_argument("--wheel-only", action="store_true", help="Install and test just the supplied wheel.")
     args = parser.parse_args()
-    check_archives(args.wheel, args.sdist)
+    if args.wheel_only == (args.sdist is not None):
+        parser.error("Supply both distributions, or --wheel-only with one wheel")
+    installs = [("wheel", [str(args.wheel.resolve())])]
+    if not args.wheel_only:
+        check_archives(args.wheel, args.sdist)
+        if args.archives_only:
+            return
+        installs.extend([("sdist", [str(args.sdist.resolve())]), ("direct", ["."]), ("editable", ["-e", "."])])
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
     env.pop("DISPLAY", None)
-    for name, spec in (("wheel", [str(args.wheel.resolve())]), ("sdist", [str(args.sdist.resolve())]),
-                       ("direct", ["."]), ("editable", ["-e", "."])):
+    env.pop("CONTENTSONLY_CONFIG", None)
+    env["PYTHONUTF8"] = "1"
+    for name, spec in installs:
         with tempfile.TemporaryDirectory() as temp:
-            folder = Path(temp)
-            subprocess.run([sys.executable, "-m", "venv", str(folder / "venv")], check=True)
+            folder = Path(temp).resolve()
+            if folder.is_relative_to(ROOT):
+                raise RuntimeError("Choose a temporary directory outside the checkout")
+            env["CONTENTSONLY_MODEL_DIR"] = str(folder / "models")
+            env["APPDATA" if os.name == "nt" else "XDG_CONFIG_HOME"] = str(folder / "config")
+            subprocess.run([sys.executable, "-m", "venv", str(folder / "venv")], cwd=folder, env=env, check=True)
             python = folder / "venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
-            subprocess.run([python, "-m", "pip", "install", *spec], cwd=ROOT, env=env, check=True)
+            cwd = ROOT if name in ("direct", "editable") else folder
+            subprocess.run([python, "-m", "pip", "install", *spec], cwd=cwd, env=env, check=True)
             subprocess.run([python, "-m", "pip", "check"], cwd=folder, env=env, check=True)
             extra = [ROOT / "src"] if name == "editable" else []
             subprocess.run([python, "-I", "-c", SMOKE, *extra], cwd=folder, env=env, check=True)

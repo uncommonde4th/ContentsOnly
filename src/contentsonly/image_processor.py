@@ -5,7 +5,7 @@ from typing import Optional
 import cv2
 import numpy as np
 
-from contentsonly.io.safe_output import images, run_batch
+from contentsonly.io.safe_output import images, read_image, run_batch
 from contentsonly.core import geometry
 from contentsonly.core.processor import Processor
 from contentsonly.detectors.neural_detector import NeuralDocumentDetector
@@ -172,9 +172,7 @@ class CalibratedImageProcessor(Processor):
 
     def process_single_image(self, image_path: str) -> Optional[np.ndarray]:
         """Обрабатывает одно изображение используя калибровку"""
-        image = cv2.imread(str(image_path))
-        if image is None:
-            raise OSError(f"Не удалось прочитать изображение: {image_path}")
+        image = read_image(image_path)
         return self.process_single_image_from_array(image, image_path)
 
     def process_single_image_from_array(self, image: np.ndarray, image_path: str = "") -> Optional[np.ndarray]:
