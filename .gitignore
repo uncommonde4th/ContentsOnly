@@ -240,3 +240,6 @@ release/
 # Local inference exports
 *.onnx
 *.onnx.data
+
+# Shared native application build recipe
+!tools/native/contentsonly.spec
