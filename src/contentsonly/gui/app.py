@@ -190,7 +190,7 @@ class DocumentScannerApp:
             val = self.manual_crop_compression_var.get()
             self.manual_crop_compression_label.config(text=f"{val}%")
 
-        self.manual_crop_compression_var.trace('w', update_manual_compression_label)
+        self.manual_crop_compression_var.trace_add('write', update_manual_compression_label)
         update_manual_compression_label()  # Инициализируем
 
         ttk.Button(top_frame, text="🔄 Загрузить изображения",
@@ -303,7 +303,7 @@ class DocumentScannerApp:
             # Обновляем качество в конфигурации
             self.processing_config.jpeg_quality = val
 
-        self.process_compression_var.trace('w', update_compression_label)
+        self.process_compression_var.trace_add('write', update_compression_label)
         update_compression_label()  # Инициализируем
 
         self.process_btn = ttk.Button(main_frame, text="🚀 НАЧАТЬ ОБРАБОТКУ",
