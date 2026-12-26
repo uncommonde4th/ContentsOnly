@@ -46,7 +46,7 @@ contentsonly gui
 
 Use a new report path on every run. Direct children with JPG, JPEG, PNG, BMP, TIF and TIFF extensions are eligible for directory processing. These are also the supported output extensions for `crop`. Available codecs depend on OpenCV. Multi-page inputs use the first decoded raster. Files are processed sequentially with one processor per command. There is no recursive or overwrite mode.
 
-Only a `cropped` decision can produce an image. An `unchanged` full frame and a `not_found` miss are skipped. A `needs_review` item has proposed bounds and no saved output. Protection is always enabled. A successful empty directory run creates no image directory. A corrupt file does not prevent subsequent files from running.
+Automatic processing publishes only `cropped` images. An `unchanged` full frame and a `not_found` miss are skipped. A `needs_review` item has proposed bounds and no saved output. Protection is always enabled. A successful empty directory run creates no image directory. A corrupt file does not prevent subsequent files from running.
 
 ## Options
 
@@ -122,3 +122,35 @@ Ctrl+C during traversal keeps published files. If processing started, the comman
 ## Python equivalents
 
 For the same per-file policy use `processor.process_item(source, output=None)`. It returns a lightweight `FileRecord` including the file action. For directory jobs, `processor.process_folder(source, destination, on_item=callback)` delivers each record before the existing progress callback. Both callbacks execute synchronously. See the [Python API](python-api.md) for image access and in-memory processing.
+
+## Local sessions and profiles
+
+Use a new private SQLite file on a local disk. Open only trusted databases and TOML files. A session can reference local model checkpoints and output directories.
+
+```bash
+contentsonly batch originals -o processed --session work.db --model heuristics
+contentsonly session info work.db --json
+contentsonly resume work.db --report snapshot.json
+contentsonly gui --session work.db
+```
+
+A session holds an exclusive lock while open. Use `.db`, `.sqlite` or `.sqlite3`. Resume checks SHA-256 hashes, adds new direct children and retries unfinished work. Restore changed or missing originals and outputs from backups, or start a separate session in a new destination. A renamed file counts as a missing original and a new input. Keep folders stable during a run. Existing outputs are never replaced.
+
+The desktop **New crop session** button starts protected processing with the selected directories and settings. **Open and resume** checks the inventory and continues processing. Use the existing review queue to adjust a rectangle or keep the original frame. Each confirmation is committed immediately. Sessions use one fixed calibration, taken from the active desktop calibration when available. They exclude copy-only and overwrite modes.
+
+Processing commands and the desktop read `~/.config/contentsonly/config.toml` on Linux (respecting `XDG_CONFIG_HOME`) or `%APPDATA%\contentsonly\config.toml` on Windows. Set `CONTENTSONLY_CONFIG` or supply `--config PATH` to choose another file. Example TOML follows.
+
+```toml
+[defaults]
+device = "cpu"
+jpeg_quality = 95
+
+[profiles.book]
+model = "heuristics"
+strict = true
+
+[profiles.book.calibration]
+edge_threshold = 70
+```
+
+Run `contentsonly batch originals -o processed --profile book --jpeg-quality 90`. Explicit options (including `--no-strict`) override the profile, then user defaults and built-in defaults. Use an absolute `model_dir` in TOML. Calibration is replaced as a unit. **Save profile** creates a new file under `config.profiles/` next to the configuration file. Resume always uses the stored settings. An occupied database or output conflict returns 7, a pending review returns 6 and input failures follow the usual error codes. Successful `session info` returns 0 even with pending work.

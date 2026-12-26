@@ -78,3 +78,23 @@ Omit the destination for a read-only pass. Direct children with JPG, JPEG, PNG, 
 Use one trusted directory. An explicit `model_dir` takes precedence over an absolute `CONTENTSONLY_MODEL_DIR`, then `~/.contentsonly/models`. Without any of these installations a source checkout uses its own `.contentsonly-models` and the original pose file in `models`. No implicit search starts in the working directory. Supply both `pilot44.pt` and `seg62.pt` together for Seg62, or `doc_detector.pt` for Pose. A directory can also contain compatible JSON manifests. Only load trusted checkpoints. File integrity alone does not establish trust.
 
 `diagnostics` includes codes and messages. `fallbacks` records detector switches. Invalid settings raise `ConfigurationError`, malformed arrays raise `InputError`, and file operations raise `ReadError`, `WriteError` or its subtype `OutputConflict`. All derive from `ContentsOnlyError`. Unexpected processing errors return a failed result with diagnostics. The library does not configure the root logger or open GUI dialogs.
+
+## Optional persistent processing
+
+```python
+from contentsonly import Profiles, Session
+
+settings = Profiles().resolve(model="heuristics", strict=False)
+with Session.create("work.db", "originals", "processed", settings) as work:
+    report = work.resume(on_item=lambda item: print(item.source, item.action))
+
+with Session("work.db") as work:
+    report = work.resume()
+    ids = {row["name"]: row["id"] for row in work.info()["files"]}
+    for item in report.review:
+        print(ids[item.source.name], item.bounds, item.review_reasons)
+```
+
+After inspection, call `work.confirm(file_id, bounds)` inside the context with the approved half-open rectangle, or `work.confirm(file_id)` to copy the original bytes. Confirmation is final. The database retains the proposal and decision. The callback receives all reconciled records, including previously saved results. Exit the context to release the lock.
+
+Plain `Processor()` reads no TOML and creates no database. Use `Processor.from_config(Profiles().resolve("book"))` to opt in. `Calibration.capture(config)` extracts the active classical detector statistics. `Profiles().save("book", settings)` creates a named profile without changing existing entries. See [CLI configuration](cli.md#local-sessions-and-profiles).

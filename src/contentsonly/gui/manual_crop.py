@@ -123,6 +123,14 @@ class ManualCropManager:
 
     def _open(self, index):
         path = self.image_paths[index]
+        if self.review and self.review[index].get("sha"):
+            from contentsonly.sessions import digest
+            try:
+                if Path(path).is_symlink() or digest(Path(path)) != self.review[index]["sha"]:
+                    raise OSError("Session source changed")
+            except OSError as exc:
+                self.read_errors.append(f"{path}: {exc}")
+                return None
         image = read_frame(path, self.read_errors)
         if image is None:
             return None

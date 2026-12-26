@@ -1,6 +1,6 @@
 import logging
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, simpledialog
 from pathlib import Path
 import threading
 from copy import deepcopy
@@ -10,6 +10,8 @@ from PIL import Image, ImageTk
 import numpy as np
 
 # Импортируем наши модули
+from contentsonly import Calibration, ProcessorConfig, Profiles, Session
+from contentsonly.reports import summarize
 from contentsonly.io.safe_output import images, run_batch
 from contentsonly.gui.calibration import CalibrationManager, CalibrationConfig
 from contentsonly.image_processor import CalibratedImageProcessor, ProcessingConfig
@@ -31,8 +33,28 @@ REVIEW_MESSAGES = {
 }
 
 
+def session_stats(session, progress):
+    """Adapt persisted decisions to the existing desktop review queue."""
+    report = session.resume(progress=progress)
+    stats = summarize(report.items)
+    files = {f["name"]: f for f in session.info()["files"]}
+    stats["processed"] = stats["saved"]
+    stats["review"] = [
+        dict(path=str(item.source), bounds=item.bounds, source_size=item.source_size,
+             model=item.model, reasons=item.review_reasons, session=session.path,
+             file_id=files[item.source.name]["id"], sha=files[item.source.name]["sha256"])
+        for item in report.review]
+    stats["issues"] = [dict(file=item.source.name, reason=str(item.diagnostics))
+                       for item in report.items if item.action in ("conflict", "failed")]
+    stats["fallbacks"] = [dict(message=d.message, code=d.code) for item in report.items for d in item.fallbacks]
+    return stats
+
+
 class DocumentScannerApp:
-    def __init__(self):
+    def __init__(self, config=None, profile=None, *, restoring=False):
+        self.profiles = None if restoring else Profiles(config)
+        self.profile = profile
+        self.profile_settings = self.profiles.resolve(profile) if self.profiles else ProcessorConfig()
         self.processing = False
         self.review_batches = []
         self.processing_config = ProcessingConfig()
@@ -47,6 +69,8 @@ class DocumentScannerApp:
         self.current_manual_crop_image = None
 
         self.setup_gui()
+        if self.profiles and (profile or self.profiles.defaults):
+            self.apply_profile()
 
     def setup_gui(self):
         """Создает GUI с калибровкой"""
@@ -300,6 +324,99 @@ class DocumentScannerApp:
         self.progress_filename_var = tk.StringVar(value="")
         ttk.Label(main_frame, textvariable=self.progress_filename_var, font=("Arial", 9)).grid(row=10, column=0, columnspan=3, pady=2)
 
+        controls = ttk.Frame(main_frame)
+        controls.grid(row=13, column=0, columnspan=3)
+        self.profile_choice = ttk.Combobox(controls, state="readonly", width=18)
+        if self.profiles:
+            self.profile_choice.configure(values=["(defaults)", *self.profiles.named])
+            self.profile_choice.set(self.profile or "(defaults)")
+            self.profile_choice.bind("<<ComboboxSelected>>", self.apply_profile)
+            self.profile_choice.pack(side="left")
+            ttk.Button(controls, text="Save profile", command=self.save_profile).pack(side="left")
+        ttk.Button(controls, text="New crop session", command=self.create_session).pack(side="left")
+        ttk.Button(controls, text="Open and resume", command=self.open_session).pack(side="left")
+
+    def apply_profile(self, event=None):
+        try:
+            name = self.profile_choice.get() if self.profile_choice.current() > 0 else None
+            settings = self.profiles.resolve(name)
+            registry = Registry(settings.model_dir)
+            if settings.model != "auto" and settings.model not in registry.manifests:
+                raise ValueError(f"Unknown model: {settings.model}")
+        except Exception as exc:
+            self.profile_choice.set(self.profile or "(defaults)")
+            messagebox.showerror("Profile", str(exc))
+            return
+        if name is None and not self.profiles.defaults:
+            settings = ProcessorConfig(jpeg_quality=85)
+        self.profile, self.profile_settings = name, settings
+        self.model_keys = list(dict.fromkeys(["auto", *registry.available(), settings.model]))
+        self.model_choice.configure(values=["Auto"] + [
+            f"{registry.manifests[k].name} ({k})" for k in self.model_keys[1:]])
+        self.model_choice.current(self.model_keys.index(settings.model))
+        self.select_model()
+        self.processing_config.model_dir = settings.model_dir
+        self.processing_config.strict = settings.strict
+        self.processing_config.device = settings.device
+        self.process_compression_var.set(settings.jpeg_quality)
+        self.update_calibration_status()
+
+    def current_settings(self):
+        calibration = self.profile_settings.calibration
+        if self.calibration_manager.is_complete():
+            calibration = Calibration.capture(self.calibration_manager.config)
+        config = self.processing_config
+        return ProcessorConfig(config.model, config.device, config.model_dir, config.strict,
+                               jpeg_quality=config.jpeg_quality, calibration=calibration)
+
+    def save_profile(self):
+        name = simpledialog.askstring("Save profile", "New profile name", parent=self.root)
+        if name:
+            try:
+                self.profiles.save(name, self.current_settings())
+                self.profile_choice.configure(values=["(defaults)", *self.profiles.named])
+                self.profile_choice.set(name)
+                self.apply_profile()
+            except Exception as exc:
+                messagebox.showerror("Profile", str(exc))
+
+    def create_session(self):
+        if self.processing:
+            return
+        if self.process_overwrite_var.get() or not self.enable_cropping_var.get():
+            messagebox.showerror("Session", "Enable cropping and turn off overwrite first.")
+            return
+        path = filedialog.asksaveasfilename(defaultextension=".db")
+        if path:
+            try:
+                self.start_processing(Path(path), self.current_settings(), create=True)
+            except Exception as exc:
+                messagebox.showerror("Session", str(exc))
+
+    def open_session(self, path=None):
+        if self.processing:
+            return
+        path = path or filedialog.askopenfilename()
+        if not path:
+            return
+        try:
+            with Session(path) as session:
+                self.process_input_var.set(str(session.source))
+                self.process_output_var.set(str(session.destination))
+                settings = session.config
+                path = session.path
+            manager = self.manual_crop_manager
+            if (manager.review and manager.review[0].get("session") == path
+                    and len(manager.saved_indices) < len(manager.review)):
+                self.open_review()
+                return
+            self.notebook.select(self.processing_frame)
+            self.enable_cropping_var.set(True)
+            self.process_overwrite_var.set(False)
+            self.start_processing(path, settings)
+        except Exception as exc:
+            messagebox.showerror("Session", str(exc))
+
     def select_model(self, event=None):
         self.processing_config.model = self.model_keys[self.model_choice.current()]
         self.manual_crop_manager._hint_processor = None
@@ -463,7 +580,7 @@ class DocumentScannerApp:
             return
         if self.enable_cropping_var.get():
             # Если обрезка включена, проверяем калибровку
-            if self.calibration_manager.is_complete():
+            if self.calibration_manager.is_complete() or self.profile_settings.calibration:
                 self.process_status_var.set("✅ Калибровка выполнена")
                 self.process_btn.config(state='normal')
             else:
@@ -474,12 +591,13 @@ class DocumentScannerApp:
             self.process_status_var.set("✅ Обрезка отключена (JPEG будут перекодированы, остальные файлы скопированы)")
             self.process_btn.config(state='normal')
 
-    def start_processing(self):
+    def start_processing(self, session_path=None, settings=None, *, create=False):
         """Запускает обработку изображений"""
         if self.processing:
             return
         # Проверка только если обрезка включена
-        if self.enable_cropping_var.get() and not self.calibration_manager.is_complete():
+        if (not session_path and self.enable_cropping_var.get() and not self.calibration_manager.is_complete()
+                and not self.profile_settings.calibration):
             messagebox.showerror("Ошибка", "Сначала выполните калибровку или отключите опцию 'Обрезать фотографии'!")
             return
 
@@ -499,6 +617,10 @@ class DocumentScannerApp:
         config = deepcopy(self.processing_config)
         manager = CalibrationManager(deepcopy(self.calibration_config))
         manager.calibration_cells = deepcopy(self.calibration_manager.calibration_cells)
+        if settings:
+            config.jpeg_quality = settings.jpeg_quality
+        elif crop and self.profile_settings.calibration and not manager.is_complete():
+            self.profile_settings.calibration.apply(manager.config)
         events = SimpleQueue()
 
         def progress(current, total, filename):
@@ -506,7 +628,14 @@ class DocumentScannerApp:
 
         def worker():
             try:
-                if crop:
+                if session_path:
+                    with (Session.create(session_path, source, output, settings) if create
+                          else Session(session_path)) as session:
+                        if not create and (str(session.source), str(session.destination), session.config) != (
+                                source, output, settings):
+                            raise ValueError("Session changed before processing")
+                        stats = session_stats(session, progress)
+                elif crop:
                     processor = CalibratedImageProcessor(config, manager.config)
                     stats = processor.process_folder(source, output, manager, progress, overwrite)
                 else:
@@ -556,11 +685,15 @@ class DocumentScannerApp:
                 success_message += "\n" + detail
             if stats["skipped"]:
                 success_message += f"\nПропущено: {stats['skipped']}"
+            if session_path:
+                self.review_batches[:] = [batch for batch in self.review_batches
+                                          if batch[0][0].get("session") != session_path]
+                success_message += f"\nSession totals · {session_path} · {settings.model}"
             if stats.get("review"):
                 self.review_batches.append((stats["review"], source, output, config.jpeg_quality))
                 self.review_btn.config(state="normal")
                 success_message += (f"\nТребуют проверки: {len(stats['review'])}. Файлы не записаны."
-                                    "\nНажмите «Проверить очередь» до закрытия программы.")
+                                    "\nНажмите «Проверить очередь».")
             if stats["issues"]:
                 for issue in stats["issues"]:
                     logging.getLogger(__name__).debug(f"{issue['file']}: {issue['reason']}")
@@ -841,6 +974,25 @@ class DocumentScannerApp:
             messagebox.showerror("Ошибка", "Нет текущего изображения!")
             return
         target = Path(self.manual_crop_output_var.get()) / manager.current_path.name
+        entry = None
+        if isinstance(manager.review, list) and manager.review:
+            entry = manager.review[manager.current_index]
+        if isinstance(entry, dict) and entry.get("session"):
+            try:
+                with Session(entry["session"]) as session:
+                    if target.absolute() != session.destination / manager.current_path.name:
+                        raise ValueError("Use the session output directory")
+                    bounds = None
+                    if not full_frame:
+                        x, y, w, h = cv2.boundingRect(np.asarray(manager.current_points, np.int32))
+                        bounds = (x, y, x + w, y + h)
+                    session.confirm(entry["file_id"], bounds)
+            except Exception as exc:
+                messagebox.showerror("Session", str(exc))
+                return
+            manager.mark_saved()
+            self._show_manual(manager.get_next_image())
+            return
         overwrite = self.manual_crop_overwrite_var.get()
         if not overwrite and target.exists():
             messagebox.showwarning("Пропущено", f"Файл уже существует: {target.name}")
@@ -860,8 +1012,13 @@ class DocumentScannerApp:
         self._show_manual(manager.get_next_image())
 
 
-def main():
-    app = DocumentScannerApp()
+def main(session=None, config=None, profile=None):
+    if session:
+        with Session(session):
+            pass
+    app = DocumentScannerApp(config, profile, restoring=bool(session))
+    if session:
+        app.root.after_idle(lambda: app.open_session(session))
     app.root.mainloop()
 
 if __name__ == "__main__":

@@ -7,11 +7,13 @@ import logging
 import os
 from pathlib import Path
 import sys
+import sqlite3
 import time
 import tomllib
 
 from .api import Processor
-from .config import ProcessorConfig
+from .profiles import Profiles
+from .sessions import Session
 from .exceptions import ConfigurationError, ModelError, OutputConflict, ReadError
 from .inspection import doctor, inspect_models
 from .io.files import EXTENSIONS
@@ -44,35 +46,50 @@ def parser() -> Parser:
         ("analyze", "Inspect a file or directory without saving images."),
         ("models", "List registered detectors and local requirements."),
         ("doctor", "Inspect this installation and compute devices."),
+        ("resume", "Continue a trusted local session."),
+        ("session", "Inspect a stored session."),
         ("gui", "Start the desktop client."),
     ):
         sub = commands.add_parser(name, help=description, description=description,
                                   color=False, allow_abbrev=False)
+        if name in ("batch", "gui"):
+            sub.add_argument("--session", type=Path, help="New batch database or existing desktop session.")
+        if name in ("batch", "analyze", "crop", "gui"):
+            sub.add_argument("--config", type=Path, help="User TOML file.")
+            sub.add_argument("--profile", help="Named processing profile.")
         if name == "gui":
             continue
         sub.add_argument("--json", action="store_true", help="Write one JSON document to stdout.")
-        sub.add_argument("--model-dir", type=Path, help="Trusted local model directory.")
+        if name == "session":
+            sub.add_argument("operation", choices=["info"])
+            sub.add_argument("session", type=Path)
+            continue
+        if name == "resume":
+            sub.add_argument("session", type=Path)
+        else:
+            sub.add_argument("--model-dir", type=Path, help="Trusted local model directory.")
         if name == "doctor":
             sub.add_argument("--verify-models", action="store_true",
                              help="Load trusted local checkpoints and test CPU inference.")
         if name in ("models", "doctor"):
             continue
-        sub.add_argument("source", type=Path, help="Input file or directory as appropriate.")
-        if name != "analyze":
-            sub.add_argument("-o", "--output", required=True, type=Path,
-                             help="New image path." if name == "crop" else "Output directory.")
-        sub.add_argument("--model", default="auto", help="Detector ID or auto (default).")
-        sub.add_argument("--device", choices=("cpu", "cuda"), default="cpu", help="Default: cpu.")
-        sub.add_argument("--strict", action="store_true", help="Require a specific detector without fallback.")
-        if name != "analyze":
-            sub.add_argument("--jpeg-quality", type=int, default=95, help="JPEG quality, 1 to 100 (default 95).")
+        if name != "resume":
+            sub.add_argument("source", type=Path, help="Input file or directory as appropriate.")
+            if name != "analyze":
+                sub.add_argument("-o", "--output", required=True, type=Path,
+                                 help="New image path." if name == "crop" else "Output directory.")
+            sub.add_argument("--model", help="Detector ID or auto (default).")
+            sub.add_argument("--device", choices=("cpu", "cuda"), help="Default: cpu.")
+            sub.add_argument("--strict", action=argparse.BooleanOptionalAction, default=None, help="Require a specific detector without fallback.")
+            if name != "analyze":
+                sub.add_argument("--jpeg-quality", type=int, help="JPEG quality, 1 to 100 (default 95).")
         sub.add_argument("--report", type=Path, help="Publish a new UTF-8 JSON report.")
         mode = sub.add_mutually_exclusive_group()
         mode.add_argument("--quiet", action="store_true", help="Only show errors and requested JSON.")
         mode.add_argument("--verbose", action="store_true", help="Show file decisions on stderr.")
         if name != "crop":
             sub.add_argument("--no-progress", action="store_true", help="Disable interactive progress.")
-    root.set_defaults(output=None, jpeg_quality=95, no_progress=False)
+    root.set_defaults(output=None, jpeg_quality=None, no_progress=False, session=None)
     return root
 
 
@@ -85,7 +102,7 @@ def error_code(exc: BaseException) -> int:
         return 7
     if isinstance(exc, ModelError):
         return 4
-    if isinstance(exc, OSError):
+    if isinstance(exc, (OSError, sqlite3.Error)):
         return 3
     return 1
 
@@ -118,16 +135,33 @@ def validate(args: argparse.Namespace) -> None:
         if any(p.exists() and not p.is_dir() for p in output.parents):
             raise OSError(f"Invalid output directory: {output.parent}")
     if args.report is not None:
+        if args.session:
+            db = args.session.resolve()
+            report = args.report.resolve()
+            if any(path == report or report in path.parents or path in report.parents
+                   for path in (Path(str(db) + suffix) for suffix in ("", "-journal", "-wal", "-shm"))):
+                raise OutputConflict("Report conflicts with session storage")
         check_report(args.report, source, output)
 
 
 def process(args: argparse.Namespace) -> tuple[dict, int]:
+    if args.command == "resume":
+        with Session(args.session) as session:
+            args.source, args.output = session.source, session.destination
+            validate(args)
+            return run_processing(args, session.config, session)
     validate(args)
-    config = ProcessorConfig(args.model, args.device, args.model_dir, args.strict,
-                             jpeg_quality=args.jpeg_quality)
-    processor = Processor.from_config(config)
+    config = Profiles(args.config).resolve(args.profile, model=args.model, device=args.device,
+        model_dir=args.model_dir, strict=args.strict, jpeg_quality=args.jpeg_quality)
+    if args.session:
+        with Session.create(args.session, args.source, args.output, config) as session:
+            return run_processing(args, session.config, session)
+    return run_processing(args, config)
+
+
+def run_processing(args, config, session=None):
     report = Report(args.command, version(), config, args.source, args.output)
-    folder = args.command == "batch" or (args.command == "analyze" and args.source.is_dir())
+    folder = args.command in ("batch", "resume") or (args.command == "analyze" and args.source.is_dir())
     interactive = folder and sys.stderr.isatty() and not (args.quiet or args.no_progress)
 
     def progress(index: int, total: int, path: Path) -> None:
@@ -148,9 +182,14 @@ def process(args: argparse.Namespace) -> tuple[dict, int]:
     error = None
     completed = False
     try:
-        if folder:
+        if session:
+            report.header["session_id"] = session.id
+            session.resume(progress=progress, on_item=record)
+        elif folder:
+            processor = Processor.from_config(config)
             processor.process_folder(args.source, args.output, progress=progress, on_item=record)
         else:
+            processor = Processor.from_config(config)
             record(processor.process_item(args.source, args.output))
         completed = True
         code = decision_code(report.items)
@@ -171,7 +210,18 @@ def process(args: argparse.Namespace) -> tuple[dict, int]:
 
 
 def display(data: dict) -> None:
+    if "files" in data:
+        print(f"Session {data['id']}  {data['created_at']}\n{data['source']} -> {data['destination']}")
+        files = data["files"]
+        print("Files:", len(files), "Pending:", sum(not f["record"] and not f["issue"] for f in files),
+              "Issues:", sum(bool(f["issue"]) for f in files),
+              "Review:", sum(not f["issue"] and (f["record"] or {}).get("status") == "needs_review" for f in files),
+              "Confirmed:", sum(bool(f["decision"]) for f in files),
+              "Publishing:", sum(f["publishing"] for f in files))
+        return
     if "summary" in data:
+        if "session_id" in data:
+            print("Session snapshot:", data["session_id"])
         stats = data["summary"]
         print("  ".join(f"{key.replace('_', ' ').title()}: {v}" for key, v in stats.items()
                         if isinstance(v, int)))
@@ -193,14 +243,16 @@ def display(data: dict) -> None:
         diagnostic(f"{name}: {error}")
 
 
-def launch_gui() -> int:
+def launch_gui(args) -> int:
     try:
         from tkinter import TclError
         from .gui.app import main as gui_main
     except ImportError as exc:
         raise OSError(f"Install contentsonly[gui] and Python with Tk support: {exc}") from exc
     try:
-        gui_main()
+        if args.session and (args.profile or args.config):
+            raise ConfigurationError("Sessions use stored settings")
+        gui_main(args.session, args.config, args.profile)
     except TclError as exc:
         raise OSError(f"Cannot open the desktop client. Check the display and Tk installation: {exc}") from exc
     return 0
@@ -241,9 +293,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = parser().parse_args(argv)
         if args.command == "gui":
-            return launch_gui()
+            return launch_gui(args)
         with diagnostic_stream(machine, getattr(args, "quiet", False)):
-            if args.command in ("models", "doctor"):
+            if args.command == "session":
+                with Session(args.session) as session:
+                    data = session.info()
+                data.update(command="session info", contentsonly_version=version(), exit_code=0)
+                code = 0
+            elif args.command in ("models", "doctor"):
                 data = (doctor(args.model_dir, args.verify_models) if args.command == "doctor"
                         else inspect_models(Processor(model_dir=args.model_dir)))
                 data.update(command=args.command, contentsonly_version=version())
@@ -268,6 +325,6 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.buffer.write(text.encode("utf-8", errors="backslashreplace"))
         else:
             sys.stdout.write(text)
-    elif not getattr(args, "quiet", False) and ("summary" in data or "models" in data):
+    elif not getattr(args, "quiet", False) and ("summary" in data or "models" in data or "files" in data):
         display(data)
     return code

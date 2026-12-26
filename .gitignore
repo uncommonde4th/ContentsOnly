@@ -228,3 +228,11 @@ release/
 
 # Local processing results
 /resultati/
+
+# Local processing sessions
+*.db
+*.sqlite
+*.sqlite3
+*-journal
+*-wal
+*-shm

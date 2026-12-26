@@ -26,7 +26,8 @@ def decode(path: Path) -> np.ndarray:
     return image
 
 
-def process_entry(source: Path, target: Path | None, process: Callable[[Path], Result]) -> FileRecord:
+def process_entry(source: Path, target: Path | None, process: Callable[[Path], Result],
+                  *, before_publish=None) -> FileRecord:
     """Record a single decision using the same publication policy as a folder."""
     if target is not None and (target.is_symlink() or target.exists()):
         return FileRecord(source, FileAction.CONFLICT, diagnostics=(Diagnostic("output_conflict", str(target)),))
@@ -47,7 +48,16 @@ def process_entry(source: Path, target: Path | None, process: Callable[[Path], R
     if target is None:
         return replace(record, action=FileAction.NOT_REQUESTED)
     try:
-        return replace(record, action=FileAction.SAVED, output=result.save(target))
+        saved = replace(record, action=FileAction.SAVED, output=target)
+        if before_publish is None:
+            result.save(target)
+        else:
+            from .safe_output import save_result
+            if result.image is None:
+                raise WriteError("Missing crop pixels")
+            save_result(target, result.image, source.resolve(), result._jpeg_quality,
+                        before_publish=lambda temp: before_publish(saved, temp))
+        return saved
     except WriteError as exc:
         conflict = isinstance(exc, OutputConflict)
         action = FileAction.CONFLICT if conflict else FileAction.FAILED
@@ -65,11 +75,21 @@ def process_directory(source: Path, destination: Path | None, process: Callable[
         raise ReadError(f"Cannot list {source}: {exc}") from exc
     if destination is not None and source.resolve() == destination.resolve():
         raise OutputConflict("Input and output directories must differ")
+
+    def visit(path):
+        target = destination / path.name if destination is not None else None
+        return process_entry(path, target, process)
+
+    return process_paths(files, visit, progress, on_item)
+
+
+def process_paths(files: list[Path], visit: Callable[[Path], FileRecord],
+                  progress: Progress | None, on_item: Callable[[FileRecord], None] | None) -> BatchReport:
+    """Commit each decision before reporting progress."""
     records = []
     for index, path in enumerate(files, 1):
         try:
-            target = destination / path.name if destination is not None else None
-            record = process_entry(path, target, process)
+            record = visit(path)
         except OSError as exc:
             record = FileRecord(path, FileAction.FAILED, diagnostics=(Diagnostic("file_error", str(exc)),))
         records.append(record)

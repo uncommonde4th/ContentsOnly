@@ -6,7 +6,7 @@ from typing import Literal
 
 import numpy as np
 
-from .config import ProcessorConfig
+from .config import Calibration, ProcessorConfig
 from .detectors.registry import Manifest, Registry
 from .exceptions import InputError, ReadError
 from .results import BatchReport, FileRecord, Result
@@ -20,10 +20,13 @@ class Processor:
 
     def __init__(self, model: str = "auto", device: Literal["cpu", "cuda"] = "cpu", *,
                  model_dir: str | Path | None = None, strict: bool = False,
-                 safe: bool = True, jpeg_quality: int = 95) -> None:
-        self.config = ProcessorConfig(model, device, model_dir, strict, safe, jpeg_quality)
-        self.registry = Registry(model_dir)
+                 safe: bool = True, jpeg_quality: int = 95,
+                 calibration: Calibration | None = None, pose_dir: str | None = None) -> None:
+        self.config = ProcessorConfig(model, device, model_dir, strict, safe, jpeg_quality, calibration, pose_dir)
+        self.registry = Registry(model_dir, pose_dir)
         self._engine = self.registry.processor(model, device, strict=strict)
+        if self.config.calibration:
+            self.config.calibration.apply(self._engine.calibration_config)
 
     @classmethod
     def from_config(cls, config: ProcessorConfig) -> "Processor":

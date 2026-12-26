@@ -32,7 +32,7 @@ def check_target(target, originals, overwrite):
             raise ExistingOutput(f"File already exists: {target}")
 
 
-def publish(target, originals, overwrite, write):
+def publish(target, originals, overwrite, write, *, before_publish=None):
     """Stage alongside the destination. Never open a destination for writing."""
     target = Path(target)
     check_target(target, originals, overwrite)
@@ -44,6 +44,8 @@ def publish(target, originals, overwrite, write):
         write(temp)
         if not temp.stat().st_size:
             raise OSError(f"Empty output: {target}")
+        if before_publish is not None:
+            before_publish(temp)
         check_target(target, originals, overwrite)
         if overwrite:
             os.replace(temp, target)
@@ -59,7 +61,7 @@ def publish(target, originals, overwrite, write):
         temp.unlink(missing_ok=True)
 
 
-def save_image(target, image, quality, originals, overwrite=False):
+def save_image(target, image, quality, originals, overwrite=False, *, before_publish=None):
     def write(temp):
         params = [cv2.IMWRITE_JPEG_QUALITY, quality] if temp.suffix.lower() in {".jpg", ".jpeg"} else []
         if os.name == "nt" and not str(temp).isascii():
@@ -71,7 +73,7 @@ def save_image(target, image, quality, originals, overwrite=False):
         if not cv2.imwrite(str(temp), image, params):
             raise OSError(f"Cannot write image: {target}")
 
-    publish(target, originals, overwrite, write)
+    publish(target, originals, overwrite, write, before_publish=before_publish)
 
 
 def run_batch(files, output, transform, quality, overwrite, progress):
@@ -144,7 +146,7 @@ def read_frame(path, errors):
         return None
 
 
-def save_result(target: Path, image, source: Path | None, quality: int) -> Path:
+def save_result(target: Path, image, source: Path | None, quality: int, *, before_publish=None) -> Path:
     """Apply the shared no-clobber publication rules to a public result."""
     from contentsonly.exceptions import OutputConflict, WriteError
 
@@ -152,7 +154,7 @@ def save_result(target: Path, image, source: Path | None, quality: int) -> Path:
         originals = {source} if source else set()
         if target.is_symlink() or target.resolve() in originals or target.exists():
             raise OutputConflict(str(target))
-        save_image(target, image, quality, originals)
+        save_image(target, image, quality, originals, before_publish=before_publish)
     except OutputConflict:
         raise
     except FileExistsError as exc:

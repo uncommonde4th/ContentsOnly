@@ -1,6 +1,6 @@
 # Processing report schema 1
 
-The `crop`, `batch` and `analyze` commands produce the same UTF-8 JSON processing document. Use `--json` for stdout, `--report PATH` for safe file publication, or both. Treat all paths and messages as untrusted data. A report is an observation of one run, with no authority to save a proposal, replace an original or resume a session.
+The `crop`, `batch`, `resume` and `analyze` commands produce the same UTF-8 JSON processing document. Use `--json` for stdout, `--report PATH` for safe file publication, or both. Treat all paths and messages as untrusted data. A report is an observation of one run, with no authority to save a proposal, replace an original or resume a session.
 
 ## Envelope
 
@@ -74,3 +74,9 @@ A synthetic conflict record before decoding looks like this.
   "review_reasons": [], "fallbacks": []
 }
 ```
+
+## Sessions
+
+Session runs include `session_id` and the frozen configuration, including `pose_dir` and optional calibration. A resume report covers the reconciled inventory visited during this invocation. Its saved count includes verified earlier outputs. A manually accepted full frame can have status `unchanged` and action `saved`. An interrupted run contains only visited records.
+
+`session info --json` is a separate inspection document. It lists stored file IDs, names, SHA-256 hashes, proposals, decisions, records, verification issues and pending publications. It does not scan folders. Use `resume` to reconcile the disk state. Neither JSON format is accepted as a session.

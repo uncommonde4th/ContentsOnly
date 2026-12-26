@@ -19,6 +19,8 @@ class ProcessingConfig:
         self.model = model
         self.device = device
         self.jpeg_quality = 95
+        self.model_dir = None
+        self.strict = False
 
 class CalibratedImageProcessor(Processor):
     """Обработчик изображений с использованием параметров калибровки"""
@@ -27,7 +29,8 @@ class CalibratedImageProcessor(Processor):
         self.processing_config = processing_config
         super().__init__(calibration_config)
         if processing_config.model is not None:
-            Registry().bind(self, processing_config.model, processing_config.device)
+            Registry(processing_config.model_dir).bind(self, processing_config.model, processing_config.device,
+                                                      strict=processing_config.strict)
 
     def _get_detector(self):
         # Standalone manual sessions created without application settings.
