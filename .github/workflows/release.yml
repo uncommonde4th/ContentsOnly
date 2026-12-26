@@ -1,0 +1,124 @@
+name: Release (runtime-only)
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+      commit: ${{ steps.check.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /pyproject.toml
+            /tools/release.py
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - id: check
+        run: |
+          python tools/release.py preflight
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+
+  native:
+    needs: preflight
+    uses: ./.github/workflows/build.yml
+
+  verify:
+    needs: [ci, native]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      checksum: ${{ steps.prepare.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /pyproject.toml
+            /tools/release.py
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ContentsOnly-*-x86_64-runtime-only
+          path: incoming
+      - id: prepare
+        run: |
+          python tools/release.py prepare
+          cd release
+          sha256sum --check SHA256SUMS
+          echo "checksum=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verified-runtime-only
+          path: release/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    needs: [preflight, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: verified-runtime-only
+          path: release
+      - name: Check verified assets
+        working-directory: release
+        env:
+          CHECKSUM: ${{ needs.verify.outputs.checksum }}
+        run: |
+          echo "$CHECKSUM  SHA256SUMS" | sha256sum --check -
+          sha256sum --check SHA256SUMS
+      - name: Create a draft for manual review
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          PRERELEASE: ${{ needs.preflight.outputs.prerelease }}
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          test "$tag" = "$GITHUB_REF_NAME"
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$COMMIT"
+          existing=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
+          if grep -Fxq "$tag" <<< "$existing"; then
+            echo "A release or draft already exists for $tag." >&2
+            exit 1
+          fi
+          gh release create "$tag" --verify-tag --draft --prerelease="$PRERELEASE" \
+            --title "ContentsOnly $VERSION (runtime-only)" \
+            --notes "Windows and Linux x86_64. Includes ONNX Runtime CPU and heuristics. No model weights included. Verify downloads against SHA256SUMS." \
+            "ContentsOnly-$VERSION-linux-x86_64.tar.gz" \
+            "ContentsOnly-$VERSION-windows-x86_64.zip" SHA256SUMS
