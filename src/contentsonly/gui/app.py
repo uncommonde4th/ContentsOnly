@@ -264,8 +264,8 @@ class DocumentScannerApp:
 
         registry = Registry()
         self.model_keys = ["auto", *registry.available()]
-        labels = ["Авто · Seg62 → YOLO Pose → эвристики"]
-        labels.extend(f"{registry.manifests[key].name} ({key})" for key in self.model_keys[1:])
+        labels = ["Auto · Seg62 → Pose → OpenCV"]
+        labels.extend(f"{registry.manifests[key].name} ({key}, {registry.manifests[key].runtime})" for key in self.model_keys[1:])
         ttk.Label(main_frame, text="Детектор документа").grid(row=6, column=0, sticky="w")
         self.model_choice = ttk.Combobox(main_frame, values=labels, state="readonly", width=42)
         self.model_choice.current(0)
@@ -352,7 +352,7 @@ class DocumentScannerApp:
         self.profile, self.profile_settings = name, settings
         self.model_keys = list(dict.fromkeys(["auto", *registry.available(), settings.model]))
         self.model_choice.configure(values=["Auto"] + [
-            f"{registry.manifests[k].name} ({k})" for k in self.model_keys[1:]])
+            f"{registry.manifests[k].name} ({k}, {registry.manifests[k].runtime})" for k in self.model_keys[1:]])
         self.model_choice.current(self.model_keys.index(settings.model))
         self.select_model()
         self.processing_config.model_dir = settings.model_dir
@@ -678,6 +678,8 @@ class DocumentScannerApp:
             if stats.get("models"):
                 used = ", ".join(f"{name} × {count}" for name, count in stats["models"].items())
                 detail = f"Использовано: {used}"
+                if stats.get("runtimes"):
+                    detail += " · " + ", ".join(stats["runtimes"])
                 reasons = dict.fromkeys(note["message"] or note["code"] for note in stats.get("fallbacks", []))
                 if reasons:
                     detail += "\nПереход на резерв: " + " · ".join(list(reasons)[:3])

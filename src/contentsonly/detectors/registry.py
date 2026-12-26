@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 
 from contentsonly.core.processor import Processor
 from contentsonly.detectors.adapters import CornerDetector
@@ -24,6 +25,9 @@ def model_paths(directory=None) -> tuple[Path, Path]:
             raise ConfigurationError("CONTENTSONLY_MODEL_DIR must be absolute")
         return folder, folder
     user = Path.home() / ".contentsonly" / "models"
+    bundled = Path(sys.prefix) / "share" / "contentsonly" / "models"
+    if not user.exists() and (bundled / "seg62.onnx").is_file():
+        return bundled, bundled
     source = Path(__file__).resolve().parents[2]
     if not user.exists() and source.name == "src" and (source.parent / "pyproject.toml").is_file():
         return source.parent / ".contentsonly-models", source.parent / "models"
@@ -43,6 +47,11 @@ class Manifest:
     origin: str
     license: str
 
+    @property
+    def runtime(self) -> str:
+        return {"paper-onnx-v1": "onnxruntime", "paper-v1": "torch",
+                "yolov8-pose": "ultralytics", "classical": "opencv"}[self.architecture]
+
 
 BUILTINS = {
     "seg62": Manifest("Seg62", "62", "paper-v1", {
@@ -59,6 +68,12 @@ BUILTINS = {
     "heuristics": Manifest("heuristics", "1", "classical", {}, "uint8 BGR", "Calibration optional",
                            "First matching contour", ("cpu",), "ContentsOnly", "Project terms"),
 }
+
+BUILTINS["seg62-onnx"] = replace(
+    BUILTINS["seg62"], name="Seg62 ONNX", architecture="paper-onnx-v1", devices=("cpu",),
+    files={"graph": ("seg62.onnx", "83375e7331341061ba4bb510e043ba92c1c9cc9f9570e90c1036d385bf959073")},
+    origin="Local FP32 export of pilot44 and Seg62",
+)
 
 
 class Registry:
@@ -92,8 +107,10 @@ class Registry:
             if not isinstance(entry, (tuple, list)) or len(entry) != 2:
                 raise ValueError("Expected filename and SHA-256 pair")
             filename, digest = entry
-            if not re.fullmatch(r"[\w.-]+\.pt", filename) or not re.fullmatch("[a-f0-9]{64}", digest):
-                raise ValueError("Expected local .pt filename and SHA-256")
+            suffix = ".onnx" if template.runtime == "onnxruntime" else ".pt"
+            if (not re.fullmatch(r"[\w.-]+" + re.escape(suffix), filename)
+                    or not re.fullmatch("[a-f0-9]{64}", digest)):
+                raise ValueError(f"Expected local {suffix} filename and SHA-256")
         self.manifests[key] = replace(manifest, devices=tuple(manifest.devices))
 
     def paths(self, key):
@@ -103,21 +120,29 @@ class Registry:
     def available(self):
         return [key for key in self.manifests if all(p.is_file() for p in self.paths(key).values())]
 
+    def _checked_bytes(self, key, role, path):
+        if not path.is_file():
+            raise FileNotFoundError(path.name)
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != self.manifests[key].files[role][1]:
+            raise ValueError(f"SHA-256 mismatch for {path.name}")
+        return data
+
     def checked_files(self, key: str) -> dict[str, Path]:
         """Verify the complete installation before invoking a model loader."""
-        manifest = self.manifests[key]
         files = self.paths(key)
         for role, path in files.items():
-            if not path.is_file():
-                raise FileNotFoundError(path.name)
-            if hashlib.sha256(path.read_bytes()).hexdigest() != manifest.files[role][1]:
-                raise ValueError(f"SHA-256 mismatch for {path.name}")
+            self._checked_bytes(key, role, path)
         return files
 
     def _load(self, key, device):
         manifest = self.manifests[key]
         if device not in manifest.devices:
             raise ValueError(f"Unsupported device {device}")
+        if manifest.architecture == "paper-onnx-v1":
+            graph = self._checked_bytes(key, "graph", self.paths(key)["graph"])
+            from .onnx_paper import OnnxPaperDetector
+            return OnnxPaperDetector(graph)
         files = self.checked_files(key)
         if manifest.architecture == "paper-v1":
             from contentsonly.detectors.segmentation import PaperDetector
@@ -128,12 +153,21 @@ class Registry:
             raise RuntimeError(backend.last_error)
         return CornerDetector(backend)
 
-    def bind(self, processor, model="auto", device="cpu", *, strict=False):
+    def automatic_keys(self, device, *, snapshot=None):
+        """Keep existing session chains stable when a graph is installed later."""
+        keys = ["seg62", "pose"]
+        enabled = ("seg62-onnx" in snapshot if snapshot is not None
+                   else self.paths("seg62-onnx")["graph"].is_file())
+        if device == "cpu" and enabled:
+            keys.insert(0, "seg62-onnx")
+        return keys
+
+    def bind(self, processor, model="auto", device="cpu", *, strict=False, snapshot=None):
         """Select a lazy chain, retaining the processor's live calibration."""
         if device not in ("cpu", "cuda"):
             raise ConfigurationError(f"Unknown device {device}")
         if model == "auto":
-            keys = ["seg62", "pose"]
+            keys = self.automatic_keys(device, snapshot=snapshot)
         elif model in self.manifests:
             keys = [] if model == "heuristics" else [model]
         else:
@@ -184,6 +218,6 @@ class Selection:
                 notes.append(Diagnostic("model_miss", manifest.name))
                 continue
             return replace(result, model=manifest.name, version=manifest.version,
-                           device=self.device, diagnostics=tuple(notes))
+                           device=self.device, runtime=manifest.runtime, diagnostics=tuple(notes))
         result = self.classical.detect(image)
-        return replace(result, diagnostics=tuple(notes) + result.diagnostics)
+        return replace(result, runtime="opencv", diagnostics=tuple(notes) + result.diagnostics)

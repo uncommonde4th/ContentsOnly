@@ -42,6 +42,7 @@ class Detection:
     model: Optional[str] = None
     version: Optional[str] = None
     device: Optional[str] = None
+    runtime: str | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -63,6 +64,7 @@ class Result:
     detection: Detection | None = None
     source: Path | None = None
     _jpeg_quality: int = field(default=95, repr=False)
+    runtime: str | None = None
 
     @property
     def needs_review(self) -> bool:
@@ -140,6 +142,7 @@ class FileRecord:
     version: str | None = None
     device: str | None = None
     confidence: float | None = None
+    runtime: str | None = None
 
     @property
     def review_reasons(self) -> tuple[str, ...]:

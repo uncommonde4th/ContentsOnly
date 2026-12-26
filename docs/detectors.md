@@ -22,8 +22,8 @@ The input is a decoded, correctly oriented H × W × 3 uint8 BGR array. Supply `
 
 ## Choices
 
-- `auto` tries Seg62, YOLO Pose, then CPU heuristics. The built-in Seg62 pair is local only. Its files are `.contentsonly-models/pilot44.pt` and `.contentsonly-models/seg62.pt` under the source checkout. The default pose file is `models/doc_detector.pt`. The registry accepts alternate `directory` and `pose_directory` paths.
-- `seg62`, `pose` or a custom ID selects one ML adapter with a CPU heuristic fallback. Select `heuristics` for direct CPU operation without torch or Ultralytics. CPU is the default. CUDA requires a compatible runtime and hardware.
+- `auto` on CPU starts with Seg62 ONNX when its graph exists. The remaining order is PyTorch Seg62, YOLO Pose and CPU heuristics. The built-in Seg62 pair is local only. Its files are `.contentsonly-models/pilot44.pt` and `.contentsonly-models/seg62.pt` under the source checkout. The default pose file is `models/doc_detector.pt`. The registry accepts alternate `directory` and `pose_directory` paths.
+- `seg62-onnx`, `seg62`, `pose` or a custom ID selects one ML adapter with a CPU heuristic fallback. Select `heuristics` for direct CPU operation without torch or Ultralytics. CPU is the default. CUDA requires a compatible runtime and hardware.
 - `registry.manifests` exposes the configured recipes. `available()` checks file presence only. Loading checks every declared SHA-256 before constructing an adapter. Providers and failures are cached per selection. Rebind after installing or repairing files. Unknown IDs raise an error. Rejected JSON manifests appear in `registry.errors`.
 - Check `result.model` and diagnostic codes such as `model_unavailable`, `model_miss` and `inference_error`. An inference exception requires review in safe mode. An invalid paper mask retains a full-frame review proposal. Batch statistics include model counts and per-file fallback records when applicable.
 
@@ -49,10 +49,31 @@ with (folder / "candidate.json").open("x", encoding="utf-8") as stream:
 processor = Registry().processor("candidate")
 ```
 
-For pose use the `pose` template and the single `weights` role. Custom manifests cannot override built-ins or change a recipe. Restart the desktop client to refresh the list. Auto selection stays pinned to built-in IDs.
+For pose use the `pose` template and the single `weights` role. Custom manifests cannot override built-ins or change a recipe. Restart the desktop client to refresh the list. For ONNX use the `seg62-onnx` template and the single `graph` role with a local `.onnx` filename. Auto selection stays pinned to built-in IDs.
 
 ## Adapter contract
 
 Implement `Detector.detect(image) -> Detection` and inject it with `Processor(detector=adapter)`. Keep the input immutable. Supply a four-point `contour` in source coordinates for cropping, or `None` on a miss. For paper segmentation this rectangle encloses all valid outlines. Put polygons in `contours`, secondary boxes in `extra_boxes`, and the optional full-resolution uint8 binary mask in `mask`. Detection metadata includes method, model, version, device and optional confidence. Pose reports box confidence. Seg62 reports the mean probability over positive pixels on the unpadded network grid. These scores are not calibrated across models.
 
 For registry support add a reviewed architecture recipe and an explicit loader in `contentsonly.detectors.registry`. Keep model-specific inference outside the processing core. JSON cannot select an import path or execute a plugin.
+
+## Local Seg62 export
+
+Use only authorized local weights. The package excludes the graph and checkpoints.
+In a separate export environment, run these commands from the checkout with a trusted directory containing the registered pair.
+
+```bash
+python -m pip install -e ".[export]"
+python -m tools.export_seg62 --model-dir trusted-pair -o runtime-models/seg62.onnx
+```
+
+The exporter verifies the encoder and decoder digests, combines the frozen modules and checks the resulting FP32 graph (opset 18). It refuses to overwrite a file. The reference export used Python 3.14, torch 2.16.0+cpu, torchvision 0.29.2+cpu, Ultralytics 8.4.253, onnx 1.24.0 and onnxscript 0.7.2. Different exporters can change the bytes. Review a new graph and register a separate manifest if the digest differs.
+
+In the CPU environment, install `.[onnx]` or `.[gui,onnx]` and run the following checks.
+
+```bash
+contentsonly doctor --model-dir runtime-models --verify-models
+contentsonly analyze page.jpg --model-dir runtime-models --model seg62-onnx --strict --json
+```
+
+The graph takes one float32 RGB tensor of shape [1,3,384,384] with centered padding and values divided by 255. Its single float32 [1,1,384,384] output contains sigmoid probabilities. The adapter runs the CPU provider, removes padding, resizes the map and applies the same mask and outline logic as the torch adapter. The graph must be self-contained. No training packages or ONNX exporter are required for inference.

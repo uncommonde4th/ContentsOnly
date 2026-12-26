@@ -38,7 +38,8 @@ def process_entry(source: Path, target: Path | None, process: Callable[[Path], R
 
     record = FileRecord(source, FileAction.SKIPPED, result.status, source_size=result.source_size,
                         bounds=result.bounds, diagnostics=result.diagnostics, model=result.model,
-                        version=result.version, device=result.device, confidence=result.confidence)
+                        version=result.version, device=result.device, confidence=result.confidence,
+                        runtime=result.runtime)
     if result.needs_review:
         return replace(record, action=FileAction.WITHHELD)
     if result.status == Status.FAILED:

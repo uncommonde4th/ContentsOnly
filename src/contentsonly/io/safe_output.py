@@ -105,6 +105,9 @@ def run_batch(files, output, transform, quality, overwrite, progress):
                 image = read_image(source)
                 result = transform(image, str(source)) if transform else image
                 if isinstance(result, Result) and result.model:
+                    if result.runtime:
+                        runtimes = stats.setdefault("runtimes", {})
+                        runtimes[result.runtime] = runtimes.get(result.runtime, 0) + 1
                     counts = stats.setdefault("models", {})
                     counts[result.model] = counts.get(result.model, 0) + 1
                     for note in result.diagnostics:

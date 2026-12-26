@@ -16,7 +16,9 @@ contentsonly = "contentsonly.cli:main"
 [project.optional-dependencies]
 gui = ["Pillow>=13"]
 ml = ["torch>=2.16", "torchvision>=0.29.2", "ultralytics>=8.4.253"]
-full = ["contentsonly[gui,ml]"]
+onnx = ["onnxruntime>=1.32"]
+export = ["contentsonly[ml]", "onnx>=1.24", "onnxscript>=0.7.2"]
+full = ["contentsonly[gui,ml,onnx]"]
 dev = ["Pillow>=13", "build>=1.2"]
 
 [tool.setuptools]

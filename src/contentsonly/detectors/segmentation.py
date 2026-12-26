@@ -1,12 +1,10 @@
 """Frozen ten-layer encoder and paper decoder. Imported only on demand."""
-import cv2
-import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
 from .offline import load_yolo
 
-from contentsonly.detectors.outlines import paper_detection
+from .paper import prepare, finish
 
 
 def block(n, k):
@@ -29,33 +27,33 @@ class Decoder(nn.Module):
         return F.interpolate(self.head(x), scale_factor=2, mode="bilinear", align_corners=False)
 
 
-class PaperDetector:
+class PaperNetwork(nn.Module):
+    """Frozen encoder and decoder with one probability output."""
+
     def __init__(self, files, device):
-        self.device = device
+        super().__init__()
         net = load_yolo(str(files["encoder"])).model.model[:10]
         self.encoder = net.requires_grad_(False).eval().to(device)
         decoder = Decoder()
         decoder.load_state_dict(torch.load(files["decoder"], map_location="cpu", weights_only=True))
         self.decoder = decoder.eval().to(device)
 
-    @torch.inference_mode()
-    def detect(self, image):
-        h, w = image.shape[:2]
-        n = 384
-        width, height = max(1, round(w * n / max(w, h))), max(1, round(h * n / max(w, h)))
-        x, y = (n - width) // 2, (n - height) // 2
-        data = np.full((n, n, 3), 114, np.uint8)
-        resized = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
-        data[y:y+height, x:x+width] = resized[:, :, ::-1]
-        tensor = torch.from_numpy(data[None]).permute(0, 3, 1, 2).to(self.device).float() / 255
+    def forward(self, tensor):
         features = []
         for i, layer in enumerate(self.encoder):
             tensor = layer(tensor)
             if i in (0, 2, 4, 6, 9):
                 features.append(tensor)
-        prob = self.decoder(features).sigmoid()[0, 0].cpu().numpy()
-        roi = prob[y:y+height, x:x+width]
-        mask = np.uint8(cv2.resize(roi, (w, h)) >= .5) * 255
-        foreground = roi[roi >= .5]
-        score = float(foreground.mean()) if foreground.size else None
-        return paper_detection(mask, score)
+        return self.decoder(features).sigmoid()
+
+
+class PaperDetector:
+    def __init__(self, files, device):
+        self.device = device
+        self.network = PaperNetwork(files, device).eval()
+
+    @torch.inference_mode()
+    def detect(self, image):
+        data, geometry = prepare(image)
+        tensor = torch.from_numpy(data).to(self.device)
+        return finish(self.network(tensor)[0, 0].cpu().numpy(), geometry)

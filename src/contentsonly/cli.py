@@ -177,7 +177,7 @@ def run_processing(args, config, session=None):
             details = " | ".join(d.message or d.code for d in item.diagnostics)
             decision = item.status.value if item.status else "unprocessed"
             diagnostic(("\n" if interactive else "") +
-                       f"{item.source}: {decision}, {item.action.value}, {item.model or '-'} {details}".rstrip())
+                       f"{item.source}: {decision}, {item.action.value}, {item.model or '-'} {item.runtime or '-'} {details}".rstrip())
 
     error = None
     completed = False
@@ -226,6 +226,8 @@ def display(data: dict) -> None:
         print("  ".join(f"{key.replace('_', ' ').title()}: {v}" for key, v in stats.items()
                         if isinstance(v, int)))
         print("Detectors:", ", ".join(f"{k} ({v})" for k, v in stats["models"].items()) or "none")
+        if stats["runtimes"]:
+            print("Runtimes:", ", ".join(stats["runtimes"]))
         return
     if "python" in data:
         print(f"ContentsOnly {data['contentsonly_version']}  Python {data['python']}  "
@@ -235,7 +237,7 @@ def display(data: dict) -> None:
             print(f"{package}: {info}")
     print(f"Model directory: {data['model_dir']}\nPose directory: {data['pose_dir']}")
     for m in data["models"]:
-        print(f"{m['id']}  {m['name']} {m['version']}  {m['architecture']}  {','.join(m['devices'])}  "
+        print(f"{m['id']}  {m['name']} {m['version']}  {m['architecture']}  {m['runtime']}  {','.join(m['devices'])}  "
               f"files: {'present' if m['files_present'] else 'missing'}  "
               f"dependencies: {', '.join(m['missing_dependencies']) + ' missing' if m['missing_dependencies'] else 'present'}  "
               f"verification: {m['verification']} {m.get('error', '')}".rstrip())

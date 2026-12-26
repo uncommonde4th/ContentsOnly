@@ -37,6 +37,7 @@ def item_data(item: FileRecord) -> dict:
         "model": item.model,
         "model_version": item.version,
         "device": item.device,
+        "runtime": item.runtime,
         "confidence": float(confidence) if confidence is not None and math.isfinite(confidence) else None,
         "diagnostics": [asdict(note) for note in item.diagnostics],
         "review_reasons": item.review_reasons,
@@ -58,6 +59,7 @@ def summarize(items: list[FileRecord]) -> dict:
         "saved": actions[FileAction.SAVED],
         "skipped": actions[FileAction.SKIPPED],
         "conflicts": actions[FileAction.CONFLICT],
+        "runtimes": dict(Counter(item.runtime for item in items if item.runtime)),
         "models": dict(Counter(item.model for item in items if item.model)),
         "fallbacks": dict(Counter(note.message or note.code for item in items for note in item.fallbacks)),
     }

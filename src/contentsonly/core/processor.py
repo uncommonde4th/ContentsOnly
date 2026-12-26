@@ -60,7 +60,7 @@ class Processor(Heuristics):
         result = self._crop(image, detection, copy=copy and not safe)
         result = replace(result, model=detection.model, version=detection.version,
                          confidence=detection.confidence, device=detection.device,
-                         detection=detection)
+                         detection=detection, runtime=detection.runtime)
         if safe:
             return protect(image, result, copy=copy, extra_boxes=detection.extra_boxes)
         return result

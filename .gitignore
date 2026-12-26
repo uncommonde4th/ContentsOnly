@@ -236,3 +236,7 @@ release/
 *-journal
 *-wal
 *-shm
+
+# Local inference exports
+*.onnx
+*.onnx.data

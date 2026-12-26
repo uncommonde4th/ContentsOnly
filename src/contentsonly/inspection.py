@@ -32,17 +32,19 @@ def _verify(model_dir: str | Path | None, key: str) -> None:
 def inspect_models(processor: Processor, *, verify: bool = False) -> dict:
     registry = processor.registry
     dependencies = {name: util.find_spec(name) is not None
-                    for name in ("numpy", "cv2", "torch", "torchvision", "ultralytics", "PIL")}
+                    for name in ("numpy", "cv2", "onnxruntime", "torch", "torchvision", "ultralytics", "PIL")}
     models = []
     for key, spec in registry.manifests.items():
         required = ["numpy", "cv2"]
-        if spec.files:
+        if spec.runtime == "onnxruntime":
+            required.append("onnxruntime")
+        elif spec.files:
             required.extend(("torch", "torchvision", "ultralytics", "PIL"))
         files = {role: path.is_file() for role, path in registry.paths(key).items()}
         missing = [name for name in required if not dependencies[name]]
         entry = {
             "id": key, "name": spec.name, "version": spec.version,
-            "architecture": spec.architecture, "devices": spec.devices, "files": files,
+            "architecture": spec.architecture, "runtime": spec.runtime, "devices": spec.devices, "files": files,
             "files_present": all(files.values()), "missing_dependencies": missing,
             "dependencies_present": not missing, "verification": "not_run",
         }
@@ -68,7 +70,7 @@ def doctor(model_dir: Path | None, verify: bool) -> dict:
     packages = {module: _dependency(module, distribution) for distribution, module in (
         ("numpy", "numpy"), ("opencv-python", "cv2"), ("Pillow", "PIL"),
         ("tkinter", "tkinter"), ("torch", "torch"), ("torchvision", "torchvision"),
-        ("ultralytics", "ultralytics"),
+        ("ultralytics", "ultralytics"), ("onnxruntime", "onnxruntime"),
     )}
     packages["cv2"]["version"] = cv2.__version__
     packages["tkinter"]["present"] &= util.find_spec("_tkinter") is not None

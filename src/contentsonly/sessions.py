@@ -21,8 +21,10 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _recipes(registry, model):
-    keys = ("seg62", "pose", "heuristics") if model == "auto" else (model,)
+def _recipes(registry, config, snapshot=None):
+    keys = [config.model]
+    if config.model == "auto":
+        keys = [*registry.automatic_keys(config.device, snapshot=snapshot), "heuristics"]
     return json.loads(json.dumps({key: asdict(registry.manifests[key]) for key in keys}))
 
 
@@ -44,7 +46,7 @@ def _restore(data: dict, source: Path, target: Path) -> FileRecord:
         _validate(size, bounds)
     return FileRecord(source, action, status, target if action == FileAction.SAVED else None,
                       size or None, bounds or None, tuple(Diagnostic(**d) for d in data["diagnostics"]),
-                      data["model"], data["model_version"], data["device"], data["confidence"])
+                      data["model"], data["model_version"], data["device"], data["confidence"], data.get("runtime"))
 
 
 def _problem(source, code, message, *, conflict=False):
@@ -79,7 +81,7 @@ class Session:
                          pose_dir=str(registry.pose_directory.resolve()))
         metadata = dict(id=uuid4().hex, created_at=utc_now(), source=str(source),
                         destination=str(destination), config=asdict(frozen),
-                        recipes=_recipes(registry, config.model))
+                        recipes=_recipes(registry, config))
         if any(Path(str(path) + suffix).exists() or Path(str(path) + suffix).is_symlink()
                for suffix in ("", "-journal", "-wal", "-shm")):
             raise OutputConflict(f"Session already exists: {path}")
@@ -259,8 +261,10 @@ class Session:
                 return previous
             if self._processor is None:
                 processor = Processor.from_config(self.config)
-                if _recipes(processor.registry, self.config.model) != self._recipes:
+                if _recipes(processor.registry, self.config, self._recipes) != self._recipes:
                     raise ModelError("Detector manifest changed since session creation")
+                if self.config.model == "auto":
+                    processor.registry.bind(processor._engine, device=self.config.device, snapshot=self._recipes)
                 self._processor = processor
             pending.add(source)
             item = process_entry(source, self.destination / source.name, self._processor.process_file,

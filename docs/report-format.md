@@ -75,6 +75,8 @@ A synthetic conflict record before decoding looks like this.
 }
 ```
 
+The optional item field `runtime` identifies the backend (`onnxruntime`, `torch`, `ultralytics` or `opencv`). It can be null for earlier records or when no detector ran. The summary includes counts by backend in `runtimes`.
+
 ## Sessions
 
 Session runs include `session_id` and the frozen configuration, including `pose_dir` and optional calibration. A resume report covers the reconciled inventory visited during this invocation. Its saved count includes verified earlier outputs. A manually accepted full frame can have status `unchanged` and action `saved`. An interrupted run contains only visited records.

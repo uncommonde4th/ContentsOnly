@@ -13,7 +13,7 @@ python -m pip install ".[gui]"
 python -m pip install ".[full]"
 ```
 
-The base installation provides classical processing. The ML extra adds PyTorch, torchvision and Ultralytics. The desktop extra adds Pillow and requires Tk and a working display. No model weights are distributed. Use only trusted local checkpoints.
+The base installation provides classical processing. The `onnx` extra adds ONNX Runtime for CPU inference. The ML extra adds PyTorch, torchvision and Ultralytics. The desktop extra adds Pillow and requires Tk and a working display. No model weights are distributed. Use only trusted local checkpoints.
 
 ```text
 contentsonly --help
@@ -53,7 +53,7 @@ Automatic processing publishes only `cropped` images. An `unchanged` full frame 
 | Option | Commands | Meaning |
 |---|---|---|
 | `-o PATH`, `--output PATH` | crop, batch | Required destination. Use a distinct path |
-| `--model ID` | crop, batch, analyze | Default `auto`. Also accepts `seg62`, `pose`, `heuristics` and registered IDs |
+| `--model ID` | crop, batch, analyze | Default `auto`. Also accepts `seg62-onnx`, `seg62`, `pose`, `heuristics` and registered IDs |
 | `--model-dir PATH` | All except gui | Select one local installation |
 | `--device cpu\|cuda` | crop, batch, analyze | CPU by default. CUDA requires an appropriate ML runtime. Heuristics use CPU |
 | `--strict` | crop, batch, analyze | Require a specific detector and stop if it cannot load or run. Incompatible with auto |
@@ -67,7 +67,7 @@ Automatic processing publishes only `cropped` images. An `unchanged` full frame 
 
 ## Model selection and diagnostics
 
-Auto tries Seg62, then YOLO Pose, then CPU heuristics. An explicit ML ID can fall back to heuristics unless strict selection is enabled. Inspect the actual detector and fallback diagnostics in the report. The directory priority is explicit option, absolute `CONTENTSONLY_MODEL_DIR`, then `~/.contentsonly/models`. Without these installations, a source checkout can use its own development directories. See [detector manifests](detectors.md) for file roles and registration.
+On CPU, auto first tries an installed Seg62 ONNX graph. The remaining order is PyTorch Seg62, YOLO Pose and CPU heuristics. Use `--model seg62-onnx --strict` to require ONNX inference. An explicit ML ID can fall back to heuristics unless strict selection is enabled. Inspect the actual detector and fallback diagnostics in the report. The directory priority is explicit option, absolute `CONTENTSONLY_MODEL_DIR`, then `~/.contentsonly/models` and an optional installation under `sys.prefix/share/contentsonly/models`. Without these installations, a source checkout can use its own development directories. See [detector manifests](detectors.md) for file roles and registration.
 
 `models` and ordinary `doctor` do not deserialize checkpoints. Presence means the file exists or the module is discoverable. It does not confirm that inference works. Doctor can import torch to check CUDA. Optional dependencies may be missing in a healthy base installation. Deep verification skips wholly absent ML installations and reports failures for incomplete or unusable installations. It tests a CPU execution path, without evaluating accuracy. Deserialization of untrusted checkpoints can execute code.
 
