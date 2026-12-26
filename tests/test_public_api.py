@@ -43,7 +43,7 @@ assert before == (root.level, root.handlers)
 assert not {'torch','ultralytics','PIL','tkinter','contentsonly.gui'} & set(sys.modules)
 """
         subprocess.run([sys.executable, "-I", "-c", script, str(Path(co.__file__).parents[1])],
-                       cwd=self.home, check=True)
+                       cwd=self.home, check=True, timeout=30)
 
     def test_memory_only_owned_bgr_and_geometry(self):
         initial = self.image.copy()
@@ -153,10 +153,12 @@ assert not {'torch','ultralytics','PIL','tkinter','contentsonly.gui'} & set(sys.
         env = self.home / "env"
         user = self.home / ".contentsonly" / "models"
         user.mkdir(parents=True)
-        with contextlib.chdir(self.home), patch.object(Path, "home", return_value=self.home), \
-                patch.dict(os.environ, {"CONTENTSONLY_MODEL_DIR": str(env)}):
+        settings = {"HOME": str(self.home), "USERPROFILE": str(self.home),
+                    "CONTENTSONLY_MODEL_DIR": str(env)}
+        with contextlib.chdir(self.home), patch.dict(os.environ, settings):
+            self.assertEqual(Path.home(), self.home)
             (self.home / "doc_detector.pt").write_bytes(b"bad")
-            self.assertEqual(Registry(explicit).directory, explicit)
+            self.assertEqual(Registry(explicit).directory, explicit.resolve())
             self.assertEqual(Registry().directory, env)
             del os.environ["CONTENTSONLY_MODEL_DIR"]
             self.assertEqual(Registry().directory, user)

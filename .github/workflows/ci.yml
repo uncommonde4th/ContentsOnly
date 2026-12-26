@@ -92,4 +92,9 @@ jobs:
       - name: Run regression tests
         env:
           CONTENTSONLY_MODEL_DIR: ${{ runner.temp }}/empty-models
-        run: python -m unittest discover -s tests -v
+        run: >-
+          python -X faulthandler -c
+          "import faulthandler, unittest;
+          faulthandler.dump_traceback_later(90, repeat=True);
+          unittest.main(module=None)"
+          discover -s tests -v

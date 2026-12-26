@@ -128,13 +128,13 @@ def main() -> None:
                 raise RuntimeError("Choose a temporary directory outside the checkout")
             env["CONTENTSONLY_MODEL_DIR"] = str(folder / "models")
             env["APPDATA" if os.name == "nt" else "XDG_CONFIG_HOME"] = str(folder / "config")
-            subprocess.run([sys.executable, "-m", "venv", str(folder / "venv")], cwd=folder, env=env, check=True)
+            subprocess.run([sys.executable, "-m", "venv", str(folder / "venv")], cwd=folder, env=env, check=True, timeout=90)
             python = folder / "venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
             cwd = ROOT if name in ("direct", "editable") else folder
-            subprocess.run([python, "-m", "pip", "install", *spec], cwd=cwd, env=env, check=True)
-            subprocess.run([python, "-m", "pip", "check"], cwd=folder, env=env, check=True)
+            subprocess.run([python, "-m", "pip", "install", *spec], cwd=cwd, env=env, check=True, timeout=300)
+            subprocess.run([python, "-m", "pip", "check"], cwd=folder, env=env, check=True, timeout=60)
             extra = [ROOT / "src"] if name == "editable" else []
-            subprocess.run([python, "-I", "-c", SMOKE, *extra], cwd=folder, env=env, check=True)
+            subprocess.run([python, "-I", "-c", SMOKE, *extra], cwd=folder, env=env, check=True, timeout=60)
             check_cli(python, folder, env)
 
 

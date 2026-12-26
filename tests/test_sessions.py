@@ -45,9 +45,12 @@ class Sessions(unittest.TestCase):
         return Session.create(self.db, self.source, self.out, self.config)
 
     def invoke(self, *args, code=0):
-        proc = subprocess.run([sys.executable, "-B", *args], cwd=self.home, capture_output=True,
-                              env=dict(os.environ, PYTHONPATH=str(SRC), CONTENTSONLY_CONFIG=str(self.toml)),
-                              timeout=20)
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home),
+                   APPDATA=str(self.home), XDG_CONFIG_HOME=str(self.home),
+                   CONTENTSONLY_CONFIG=str(self.toml), CONTENTSONLY_MODEL_DIR=str(self.home / "models"),
+                   PYTHONPATH=str(SRC), PYTHONUTF8="1", PYTHONNOUSERSITE="1")
+        proc = subprocess.run([sys.executable, "-B", *args], cwd=self.home,
+                              capture_output=True, env=env, timeout=20)
         self.assertEqual(proc.returncode, code, proc.stderr)
         return json.loads(proc.stdout) if proc.stdout else None
 
@@ -132,7 +135,8 @@ with Session.create("work.db", "Вход фото", "result", ProcessorConfig("h
             self.assertEqual(session.resume().review, ())
             self.assertEqual(cv2.imread(str(self.out / path.name)).shape[:2], (448, 599))
 
-    def test_desktop_full_frame_and_changed_source(self):
+    @patch("contentsonly.gui.app.messagebox")
+    def test_desktop_full_frame_and_changed_source(self, dialogs):
         path = self.page(review=True)
         with self.create() as session:
             queue = session_stats(session, None)["review"]
@@ -140,10 +144,17 @@ with Session.create("work.db", "Вход фото", "result", ProcessorConfig("h
         manager = gui.manual_crop_manager = ManualCropManager(ManualCropConfig())
         manager.load_review(queue)
         gui.manual_crop_output_var = Mock()
-        gui.manual_crop_output_var.get.return_value = str(self.out)
         gui._show_manual = Mock()
-        manager.get_next_image()
+        self.assertIsNotNone(manager.get_next_image(), manager.read_errors)
+        gui.manual_crop_output_var.get.return_value = str(self.home / "other")
         gui.save_manual_crop(full_frame=True)
+        dialogs.showerror.assert_called_once_with("Session", "Use the session output directory")
+        self.assertFalse(manager.saved_indices)
+        self.assertFalse((self.out / path.name).exists())
+        dialogs.reset_mock()
+        gui.manual_crop_output_var.get.return_value = str(self.source / ".." / self.out.name)
+        gui.save_manual_crop(full_frame=True)
+        self.assertEqual(dialogs.mock_calls, [])
         self.assertEqual(manager.saved_indices, {0})
         self.assertEqual(path.read_bytes(), (self.out / path.name).read_bytes())
         with Session(self.db) as session:
@@ -173,12 +184,15 @@ with Session.create("work.db", "Вход фото", "result", ProcessorConfig("h
     def test_cli_frozen_config(self):
         self.page()
         common = ("-m", "contentsonly")
-        doc = self.invoke(*common, "batch", self.source, "-o", self.out, "--profile", "book",
+        doc = self.invoke(*common, "batch", self.source.name, "-o", self.out.name, "--profile", "book",
                           "--jpeg-quality", "91", "--session", self.db, "--json")
         self.toml.write_text("invalid", encoding="utf-8")
         resumed = self.invoke(*common, "resume", self.db, "--json", "--report", "export.json")
         self.assertEqual(doc["items"], resumed["items"])
         self.assertEqual(doc["configuration"], resumed["configuration"])
+        self.assertEqual(doc["configuration"]["source"], str(self.source.resolve()))
+        self.assertEqual(doc["configuration"]["output"], str(self.out.resolve()))
+        self.assertEqual(doc["configuration"]["model_dir"], str((self.home / "models").resolve()))
         self.assertEqual(resumed["configuration"]["jpeg_quality"], 91)
         self.assertEqual(resumed["configuration"]["calibration"]["edge_threshold"], 70)
         info = self.invoke(*common, "session", "info", self.db, "--json")
@@ -229,6 +243,6 @@ with Session.create("work.db", "Вход фото", "result", ProcessorConfig("h
                 pass
         self.page()
         with patch.dict(os.environ, CONTENTSONLY_MODEL_DIR=str(self.home / "second")), Session(self.db) as session:
-            self.assertEqual(session.config.model_dir, str(models))
-            self.assertEqual(session.config.pose_dir, str(models))
+            self.assertEqual(session.config.model_dir, str(models.resolve()))
+            self.assertEqual(session.config.pose_dir, str(models.resolve()))
             self.assertEqual(session.resume().saved, 1)

@@ -84,7 +84,7 @@ for module in ('tkinter', 'contentsonly.io.safe_output', 'contentsonly.detectors
     assert module not in sys.modules, module
 """
         subprocess.run([sys.executable, "-c", code], check=True,
-                       cwd=Path(__file__).resolve().parents[1])
+                       cwd=Path(__file__).resolve().parents[1], timeout=30)
 
     def test_result_and_mapping(self):
         obj = Processor()

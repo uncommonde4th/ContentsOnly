@@ -160,7 +160,8 @@ def process(args: argparse.Namespace) -> tuple[dict, int]:
 
 
 def run_processing(args, config, session=None):
-    report = Report(args.command, version(), config, args.source, args.output)
+    source, output = (session.source, session.destination) if session else (args.source, args.output)
+    report = Report(args.command, version(), config, source, output)
     folder = args.command in ("batch", "resume") or (args.command == "analyze" and args.source.is_dir())
     interactive = folder and sys.stderr.isatty() and not (args.quiet or args.no_progress)
 

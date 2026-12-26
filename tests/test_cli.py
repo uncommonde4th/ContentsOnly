@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from threading import Timer
 import unittest
 from unittest.mock import patch
 
@@ -213,10 +214,18 @@ Processor.process = process
         with subprocess.Popen([*self.command, "batch", self.source, "-o", dst, "--model", "heuristics",
                                "--verbose", "--json", "--report", self.report], cwd=self.home, env=self.env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
-            first = proc.stderr.readline()
-            self.assertIn(b"saved", first)
-            proc.send_signal(signal.SIGINT)
-            stdout, stderr = proc.communicate(timeout=20)
+            # Bound the initial blocking read as well as shutdown after SIGINT.
+            watchdog = Timer(45, proc.kill)
+            watchdog.start()
+            try:
+                first = proc.stderr.readline()
+                self.assertIn(b"saved", first)
+                proc.send_signal(signal.SIGINT)
+                stdout, stderr = proc.communicate(timeout=20)
+            finally:
+                watchdog.cancel()
+                if proc.poll() is None:
+                    proc.kill()
             self.assertEqual(proc.returncode, 130, stderr)
         doc = json.loads(stdout)
         self.assertFalse(doc["completed"])

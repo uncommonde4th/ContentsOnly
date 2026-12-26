@@ -982,7 +982,8 @@ class DocumentScannerApp:
         if isinstance(entry, dict) and entry.get("session"):
             try:
                 with Session(entry["session"]) as session:
-                    if target.absolute() != session.destination / manager.current_path.name:
+                    # Only compare directories. Session.confirm derives the actual target from the file ID.
+                    if target.parent.resolve() != session.destination:
                         raise ValueError("Use the session output directory")
                     bounds = None
                     if not full_frame:
