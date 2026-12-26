@@ -225,6 +225,7 @@ release/
 
 # Local model installations (never distribute)
 /.contentsonly-models/
+*.pt
 
 # Local processing results
 /resultati/
