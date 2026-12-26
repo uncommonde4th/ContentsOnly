@@ -26,8 +26,8 @@ def decode(path: Path) -> np.ndarray:
     return image
 
 
-def _entry(source: Path, destination: Path | None, process: Callable[[Path], Result]) -> FileRecord:
-    target = destination / source.name if destination is not None else None
+def process_entry(source: Path, target: Path | None, process: Callable[[Path], Result]) -> FileRecord:
+    """Record a single decision using the same publication policy as a folder."""
     if target is not None and (target.is_symlink() or target.exists()):
         return FileRecord(source, FileAction.CONFLICT, diagnostics=(Diagnostic("output_conflict", str(target)),))
     try:
@@ -56,7 +56,8 @@ def _entry(source: Path, destination: Path | None, process: Callable[[Path], Res
 
 
 def process_directory(source: Path, destination: Path | None, process: Callable[[Path], Result],
-                      progress: Progress | None) -> BatchReport:
+                      progress: Progress | None,
+                      on_item: Callable[[FileRecord], None] | None = None) -> BatchReport:
     """Visit direct children in name order. Model and callback errors propagate."""
     try:
         files = images(source, EXTENSIONS)
@@ -67,10 +68,13 @@ def process_directory(source: Path, destination: Path | None, process: Callable[
     records = []
     for index, path in enumerate(files, 1):
         try:
-            record = _entry(path, destination, process)
+            target = destination / path.name if destination is not None else None
+            record = process_entry(path, target, process)
         except OSError as exc:
             record = FileRecord(path, FileAction.FAILED, diagnostics=(Diagnostic("file_error", str(exc)),))
         records.append(record)
+        if on_item is not None:
+            on_item(record)
         if progress is not None:
             progress(index, len(files), path)
     return BatchReport(tuple(records))

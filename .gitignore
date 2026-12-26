@@ -225,3 +225,6 @@ release/
 
 # Local model installations (never distribute)
 /.contentsonly-models/
+
+# Local processing results
+/resultati/

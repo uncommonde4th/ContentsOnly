@@ -9,7 +9,7 @@ import numpy as np
 from .config import ProcessorConfig
 from .detectors.registry import Manifest, Registry
 from .exceptions import InputError, ReadError
-from .results import BatchReport, Result
+from .results import BatchReport, FileRecord, Result
 
 
 class Processor:
@@ -52,9 +52,16 @@ class Processor:
             raise ReadError(f"Cannot resolve {path}: {exc}") from exc
         return replace(self.process(decode(source)), source=source)
 
+    def process_item(self, source: str | Path, output: str | Path | None = None) -> FileRecord:
+        """Analyze one path, optionally publishing a crop to the exact output path."""
+        from .io.files import process_entry
+        target = Path(output).absolute() if output is not None else None
+        return process_entry(Path(source).absolute(), target, self.process_file)
+
     def process_folder(self, source: str | Path, destination: str | Path | None = None, *,
-                       progress: Callable[[int, int, Path], None] | None = None) -> BatchReport:
+                       progress: Callable[[int, int, Path], None] | None = None,
+                       on_item: Callable[[FileRecord], None] | None = None) -> BatchReport:
         """Process sorted direct children and optionally save accepted crops."""
         from .io.files import process_directory
         folder = Path(destination).absolute() if destination is not None else None
-        return process_directory(Path(source).absolute(), folder, self.process_file, progress)
+        return process_directory(Path(source).absolute(), folder, self.process_file, progress, on_item)

@@ -1,5 +1,6 @@
 """Check built distributions and source installs in isolated temporary environments."""
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -29,6 +30,8 @@ assert r.status is co.Status.CROPPED and r.bounds
 r.save("originals/Лист.png")
 assert p.process_file("originals/Лист.png").source_size == r.image.shape[1::-1]
 assert len(p.process_folder("originals").items) == 1
+import cv2
+Path("Лист.png").write_bytes(cv2.imencode(".png", image)[1].tobytes())
 print(location)
 """
 
@@ -41,19 +44,48 @@ def check_archives(wheel: Path, sdist: Path) -> None:
     prefix = wheel.name.split("-py")[0] + ".dist-info/"
     with zipfile.ZipFile(wheel) as archive:
         assert set(archive.namelist()) == set(sources) | {
-            prefix + f for f in ("WHEEL", "METADATA", "RECORD", "top_level.txt")}
+            prefix + f for f in ("WHEEL", "METADATA", "RECORD", "top_level.txt", "entry_points.txt")}
         for path, data in sources.items():
             assert archive.read(path) == data, path
-    extra = {"pyproject.toml", "MANIFEST.in", "docs/python-api.md", "PKG-INFO", "setup.cfg"}
+    docs = {"docs/python-api.md", "docs/cli.md", "docs/report-format.md", "docs/detectors.md"}
+    extra = {"pyproject.toml", "MANIFEST.in", "PKG-INFO", "setup.cfg"} | docs
     extra.update("src/contentsonly.egg-info/" + name for name in
-                 ("PKG-INFO", "SOURCES.txt", "dependency_links.txt", "requires.txt", "top_level.txt"))
+                 ("PKG-INFO", "SOURCES.txt", "dependency_links.txt", "requires.txt", "top_level.txt", "entry_points.txt"))
     with tarfile.open(sdist) as archive:
         assert all(m.isfile() or m.isdir() for m in archive)
         files = {m.name.split("/", 1)[1]: m for m in archive if m.isfile()}
         assert set(files) == extra | {"src/" + path for path in sources}, set(files)
+        for name in docs:
+            assert archive.extractfile(files[name]).read() == (ROOT / name).read_bytes()
         for path, data in sources.items():
             assert archive.extractfile(files["src/" + path]).read() == data, path
     print("Verified", len(sources), "package files and archive metadata")
+
+
+def check_cli(python: Path, folder: Path, env: dict[str, str]) -> None:
+    """Exercise installed launchers from a separate Unicode working directory."""
+    console = python.with_name("contentsonly.exe" if sys.platform == "win32" else "contentsonly")
+    work = folder / "CLI проверка"
+    work.mkdir()
+
+    def run(*args, expected=0):
+        proc = subprocess.run(args, cwd=work, env=env, capture_output=True, timeout=60)
+        assert proc.returncode == expected, (args, proc.returncode, proc.stderr)
+        return proc.stdout.decode("utf-8").strip()
+
+    version = run(python, "-I", "-c", "from importlib.metadata import version;print(version('contentsonly'))")
+    for entry in ([console], [python, "-m", "contentsonly"]):
+        assert run(*entry, "--version") == "contentsonly " + version
+        assert "batch" in run(*entry, "--help")
+        doc = json.loads(run(*entry, "doctor", "--json"))
+        assert doc["contentsonly_version"] == version
+        assert not doc["packages"]["torch"]["present"]
+        assert not doc["packages"]["PIL"]["present"]
+        assert run(*entry, "gui", expected=3) == ""
+    page = folder / "Лист.png"
+    doc = json.loads(run(console, "analyze", page, "--json", "--model", "heuristics"))
+    assert doc["summary"]["saved"] == 0 and not list(work.iterdir())
+    print("Verified both CLI entry points", version)
 
 
 def main() -> None:
@@ -75,6 +107,7 @@ def main() -> None:
             subprocess.run([python, "-m", "pip", "check"], cwd=folder, env=env, check=True)
             extra = [ROOT / "src"] if name == "editable" else []
             subprocess.run([python, "-I", "-c", SMOKE, *extra], cwd=folder, env=env, check=True)
+            check_cli(python, folder, env)
 
 
 if __name__ == "__main__":

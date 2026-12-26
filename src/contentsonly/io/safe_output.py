@@ -12,7 +12,7 @@ from contentsonly.results import Result, Status
 def images(folder, extensions):
     root = Path(folder)
     if not root.is_dir():
-        raise NotADirectoryError(f"Недоступна входная папка: {root}")
+        raise NotADirectoryError(f"Input directory unavailable: {root}")
     return sorted(p for p in root.iterdir()
                   if p.suffix.lower() in extensions and p.is_file())
 
@@ -24,12 +24,12 @@ class ExistingOutput(FileExistsError):
 def check_target(target, originals, overwrite):
     target = Path(target)
     if target.is_symlink() or target.resolve() in originals:
-        raise ValueError(f"Запись поверх оригинала или ссылки запрещена: {target}")
+        raise ValueError(f"Cannot replace source or symlink: {target}")
     if target.exists():
         if not target.is_file() or target.stat().st_nlink > 1:
-            raise ValueError(f"Небезопасный путь назначения: {target}")
+            raise ValueError(f"Unsafe target: {target}")
         if not overwrite:
-            raise ExistingOutput(f"Файл уже существует: {target}")
+            raise ExistingOutput(f"File already exists: {target}")
 
 
 def publish(target, originals, overwrite, write):
@@ -43,7 +43,7 @@ def publish(target, originals, overwrite, write):
     try:
         write(temp)
         if not temp.stat().st_size:
-            raise OSError(f"Пустой результат записи: {target}")
+            raise OSError(f"Empty output: {target}")
         check_target(target, originals, overwrite)
         if overwrite:
             os.replace(temp, target)
@@ -52,7 +52,9 @@ def publish(target, originals, overwrite, write):
             try:
                 os.link(temp, target)
             except FileExistsError as exc:
-                raise ExistingOutput(f"Файл уже существует: {target}") from exc
+                raise ExistingOutput(f"File already exists: {target}") from exc
+            except OSError as exc:
+                raise OSError(f"Safe publication requires hard links for {target}: {exc}") from exc
     finally:
         temp.unlink(missing_ok=True)
 
@@ -67,7 +69,7 @@ def save_image(target, image, quality, originals, overwrite=False):
                 return
             raise OSError(f"Cannot encode {target}")
         if not cv2.imwrite(str(temp), image, params):
-            raise OSError(f"Не удалось записать изображение: {target}")
+            raise OSError(f"Cannot write image: {target}")
 
     publish(target, originals, overwrite, write)
 

@@ -4,11 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "contentsonly"
-version = "0.4.0a1"
+version = "0.4.0a2"
 description = "Local document detection and conservative cropping for archival photographs"
 readme = "docs/python-api.md"
 requires-python = ">=3.14,<3.15"
 dependencies = ["numpy>=2.5.4", "opencv-python>=5.1.0.95"]
+
+[project.scripts]
+contentsonly = "contentsonly.cli:main"
 
 [project.optional-dependencies]
 gui = ["Pillow>=13"]
