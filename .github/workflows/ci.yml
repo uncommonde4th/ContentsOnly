@@ -84,12 +84,19 @@ jobs:
       - name: Check minimal wheel, public API and installed CLI outside checkout
         shell: bash
         run: python tools/check_install.py --wheel-only dist/*.whl
+      - name: Install Qt offscreen runtime on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libx11-6 libxkbcommon0 libfontconfig1 libdbus-1-3
       - name: Install test dependencies
         shell: bash
         run: |
           wheel=(dist/*.whl)
           python -m pip install "${wheel[0]}[dev]"
           python -m pip check
+          python -c "from PySide6.QtWidgets import QApplication"
       - name: Run regression tests
         env:
           CONTENTSONLY_MODEL_DIR: ${{ runner.temp }}/empty-models
