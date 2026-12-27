@@ -44,6 +44,11 @@ jobs:
             pyproject.toml
             .github/workflows/build.yml
             tools/native/build_native.py
+      - name: Install Qt X11 runtime for the Linux runner
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxcb-cursor0 libxkbcommon-x11-0 libegl1 libgl1
       - name: Install runtime and build dependencies
         run: python tools/native/build_native.py --install
       - name: Build native launchers without weights

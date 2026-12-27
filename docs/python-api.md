@@ -14,7 +14,7 @@ python -m pip install ".[gui]"
 python -m pip install ".[full]"
 ```
 
-The base package uses NumPy and OpenCV. The ML extra adds torch, torchvision and Ultralytics. The desktop extra adds Pillow and requires a Python installation with Tk and a display. Run the installed client with `python -m contentsonly.gui.app`. Use `.[dev]` for test and build dependencies. The GUI and ML stack are optional for classical processing.
+The base package uses NumPy and OpenCV. The ML extra adds torch, torchvision and Ultralytics. The desktop extra adds PySide6 Essentials (Qt Widgets) and requires a display. Run the [desktop client](archive.md) with `contentsonly gui`. Use `.[dev]` for test and build dependencies. The GUI and ML stack are optional for classical processing.
 
 ## Process a file
 

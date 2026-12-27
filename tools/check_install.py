@@ -18,7 +18,7 @@ before = logging.root.handlers.copy()
 import contentsonly as co
 import numpy as np
 assert before == logging.root.handlers
-assert not {"tkinter", "torch", "PIL", "ultralytics"} & sys.modules.keys()
+assert not {"PySide6", "tkinter", "torch", "PIL", "ultralytics"} & sys.modules.keys()
 location = Path(co.__file__).resolve()
 assert location.is_relative_to(Path(sys.argv[1]) if len(sys.argv)>1 else Path(sys.prefix)), location
 assert location.with_name("py.typed").exists()
@@ -47,7 +47,7 @@ def check_archives(wheel: Path, sdist: Path) -> None:
             prefix + f for f in ("WHEEL", "METADATA", "RECORD", "top_level.txt", "entry_points.txt")}
         for path, data in sources.items():
             assert archive.read(path) == data, path
-    docs = {"docs/python-api.md", "docs/cli.md", "docs/report-format.md", "docs/detectors.md"}
+    docs = {"docs/archive.md", "docs/python-api.md", "docs/cli.md", "docs/report-format.md", "docs/detectors.md"}
     extra = {"pyproject.toml", "MANIFEST.in", "PKG-INFO", "setup.cfg"} | docs
     extra.update("src/contentsonly.egg-info/" + name for name in
                  ("PKG-INFO", "SOURCES.txt", "dependency_links.txt", "requires.txt", "top_level.txt", "entry_points.txt"))
@@ -80,6 +80,7 @@ def check_cli(python: Path, folder: Path, env: dict[str, str]) -> None:
         doc = json.loads(run(*entry, "doctor", "--json"))
         assert doc["contentsonly_version"] == version
         assert not doc["packages"]["torch"]["present"]
+        assert not doc["packages"]["PySide6"]["present"]
         assert not doc["packages"]["PIL"]["present"]
         assert run(*entry, "gui", expected=3) == ""
     page = folder / "Лист.png"

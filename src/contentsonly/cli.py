@@ -247,18 +247,15 @@ def display(data: dict) -> None:
 
 
 def launch_gui(args) -> int:
+    if args.session and (args.profile or args.config):
+        raise ConfigurationError("Sessions use stored settings")
+    if sys.platform.startswith("linux") and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+        raise OSError("Cannot open the desktop client. Check the display.")
     try:
-        from tkinter import TclError
-        from .gui.app import main as gui_main
+        from .gui.archive import main as gui_main
     except ImportError as exc:
-        raise OSError(f"Install contentsonly[gui] and Python with Tk support: {exc}") from exc
-    try:
-        if args.session and (args.profile or args.config):
-            raise ConfigurationError("Sessions use stored settings")
-        gui_main(args.session, args.config, args.profile)
-    except TclError as exc:
-        raise OSError(f"Cannot open the desktop client. Check the display and Tk installation: {exc}") from exc
-    return 0
+        raise OSError(f"Install contentsonly[gui] and Qt desktop libraries: {exc}") from exc
+    return gui_main(args.session, args.config, args.profile)
 
 
 @contextmanager

@@ -61,6 +61,10 @@ def publish(target, originals, overwrite, write, *, before_publish=None):
         temp.unlink(missing_ok=True)
 
 
+def encoding_params(target, quality):
+    return [cv2.IMWRITE_JPEG_QUALITY, quality] if target.suffix.lower() in {".jpg", ".jpeg"} else []
+
+
 def save_image(target, image, quality, originals, overwrite=False, *, before_publish=None):
     def write(temp):
         params = [cv2.IMWRITE_JPEG_QUALITY, quality] if temp.suffix.lower() in {".jpg", ".jpeg"} else []

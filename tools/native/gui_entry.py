@@ -1,4 +1,4 @@
-"""Windowed launcher and short-lived Tk resource check."""
+"""Windowed launcher and short-lived Qt resource check."""
 import sys
 import traceback
 
@@ -6,23 +6,13 @@ import traceback
 def main():
     if sys.argv[1:] == ["--smoke-test"]:
         try:
-            from contentsonly.gui.app import DocumentScannerApp
-            from PIL import Image, ImageTk
+            from contentsonly.gui.archive import main as gui_main
 
-            app = DocumentScannerApp()
-            app.root.withdraw()
-            try:
-                image = ImageTk.PhotoImage(Image.new("RGB", (2, 2)), master=app.root)
-                app.root.update()
-                if image.width() != 2 or not app.notebook.tabs():
-                    raise RuntimeError("Desktop resource check failed")
-            finally:
-                app.root.destroy()
+            return gui_main(smoke=True)
         except Exception:
             if sys.stderr is not None:
                 traceback.print_exc()
             return 1
-        return 0
 
     from contentsonly.cli import main as cli
     args = ["gui", *sys.argv[1:]]

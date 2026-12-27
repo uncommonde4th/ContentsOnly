@@ -6,7 +6,7 @@ from pathlib import Path
 root = Path(SPECPATH)
 entries = ["cli_entry", "gui_entry"]
 metadata = []
-for name in ("contentsonly", "numpy", os.environ["CONTENTSONLY_BUILD_OPENCV"], "pillow", "onnxruntime"):
+for name in ("contentsonly", "numpy", os.environ["CONTENTSONLY_BUILD_OPENCV"], "PySide6-Essentials", "shiboken6", "onnxruntime"):
     dist = distribution(name)
     entry, = [file for file in dist.files if file.name == "METADATA" and file.parent.name.endswith(".dist-info")]
     metadata.append((str(dist.locate_file(entry)), entry.parent.name))
@@ -14,8 +14,7 @@ for name in ("contentsonly", "numpy", os.environ["CONTENTSONLY_BUILD_OPENCV"], "
 analysis = Analysis(
     [str(root / (name + ".py")) for name in entries],
     datas=metadata,
-    hiddenimports=["PIL._tkinter_finder", "PIL._imagingtk"],
-    excludes=["torch", "torchvision", "ultralytics", "onnx", "onnxscript", "onnx_ir",
+    excludes=["tkinter", "_tkinter", "PIL", "contentsonly.gui.app", "torch", "torchvision", "ultralytics", "onnx", "onnxscript", "onnx_ir",
               "contentsonly.detectors.segmentation", "pytest", "setuptools", "pip"],
 )
 # Installation provenance can contain absolute paths from the build host.

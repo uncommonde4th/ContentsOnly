@@ -1,6 +1,7 @@
-"""Decode one oriented raster at a time and retain only batch metadata."""
+"""Decode oriented rasters and retain only batch metadata."""
 from collections.abc import Callable
 from dataclasses import replace
+import hashlib
 from pathlib import Path
 
 import cv2
@@ -14,11 +15,15 @@ Progress = Callable[[int, int, Path], None]
 EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"})
 
 
-def decode(path: Path) -> np.ndarray:
-    """Decode the first raster with OpenCV's color and EXIF orientation handling."""
+def decode(path: Path, *, expected_sha: str | None = None) -> np.ndarray:
+    """Decode an oriented color image, optionally verifying the exact input bytes."""
     try:
         data = np.frombuffer(path.read_bytes(), np.uint8)
+        if expected_sha and hashlib.sha256(data).hexdigest() != expected_sha:
+            raise ReadError(f"Source changed: {path}")
         image = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+    except ReadError:
+        raise
     except (OSError, cv2.error) as exc:
         raise ReadError(f"Cannot read {path}: {exc}") from exc
     if image is None:

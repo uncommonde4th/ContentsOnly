@@ -1,3 +1,9 @@
+"""Legacy Tk compatibility imports. Desktop launches use Qt."""
+if __name__ == "__main__":
+    import sys
+    from contentsonly.cli import main as launch
+    raise SystemExit(launch(["gui", *sys.argv[1:]]))
+
 import logging
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
@@ -10,7 +16,7 @@ from PIL import Image, ImageTk
 import numpy as np
 
 # Импортируем наши модули
-from contentsonly import Calibration, ProcessorConfig, Profiles, Session
+from contentsonly import ProcessorConfig, Profiles, Session
 from contentsonly.reports import summarize
 from contentsonly.io.safe_output import images, run_batch
 from contentsonly.gui.calibration import CalibrationManager, CalibrationConfig
@@ -58,13 +64,9 @@ class DocumentScannerApp:
         self.processing = False
         self.review_batches = []
         self.processing_config = ProcessingConfig()
-        self.calibration_config = CalibrationConfig()
-        self.calibration_manager = CalibrationManager(self.calibration_config)
-        self.current_calibration_image = None
-
         # Ручная обрезка
         self.manual_crop_config = ManualCropConfig()
-        self.manual_crop_manager = ManualCropManager(self.manual_crop_config, self.calibration_config, self.calibration_manager)
+        self.manual_crop_manager = ManualCropManager(self.manual_crop_config)
         self.manual_crop_manager.processing_config = self.processing_config
         self.current_manual_crop_image = None
 
@@ -73,7 +75,7 @@ class DocumentScannerApp:
             self.apply_profile()
 
     def setup_gui(self):
-        """Создает GUI с калибровкой"""
+        """Build the manual and batch workspaces."""
         self.root = tk.Tk()
         self.root.title("ContentsOnly Document Cropper")
         self.root.geometry("1600x1400")
@@ -81,10 +83,6 @@ class DocumentScannerApp:
         # Создаем notebook для вкладок
         self.notebook = ttk.Notebook(self.root)
         self.notebook.pack(fill='both', expand=True, padx=10, pady=10)
-
-        # Вкладка калибровки
-        self.calibration_frame = ttk.Frame(self.notebook)
-        self.notebook.add(self.calibration_frame, text='🎯 Калибровка')
 
         # Вкладка ручной обрезки
         self.manual_crop_frame = ttk.Frame(self.notebook)
@@ -94,57 +92,10 @@ class DocumentScannerApp:
         self.processing_frame = ttk.Frame(self.notebook)
         self.notebook.add(self.processing_frame, text='⚡ Обработка')
 
-        self.setup_calibration_tab()
         self.setup_manual_crop_tab()
         self.setup_processing_tab()
-
-        # Обновляем статус калибровки
+        self.notebook.select(self.processing_frame)
         self.update_calibration_status()
-
-    def setup_calibration_tab(self):
-        """Настраивает вкладку калибровки"""
-        # Установка шрифта с поддержкой Unicode
-        self.font = ("DejaVu", 10)
-
-        # Верхняя панель
-        top_frame = ttk.Frame(self.calibration_frame)
-        top_frame.pack(fill='x', padx=10, pady=10)
-
-        # Верхняя панель
-        top_frame = ttk.Frame(self.calibration_frame)
-        top_frame.pack(fill='x', padx=10, pady=10)
-
-        ttk.Label(top_frame, text="Папка для калибровки:", font = self.font).grid(row=0, column=0, sticky='w')
-        self.calib_input_var = tk.StringVar()
-        ttk.Entry(top_frame, textvariable=self.calib_input_var, width=50).grid(row=0, column=1, padx=5)
-        ttk.Button(top_frame, text="📁", command=self.browse_calibration_folder, width=3).grid(row=0, column=2)
-
-        ttk.Button(top_frame, text="🔄 Загрузить изображения",
-                  command=self.load_calibration_images).grid(row=1, column=0, columnspan=3, pady=10)
-
-        # Область изображения
-        self.image_frame = ttk.Frame(self.calibration_frame)
-        self.image_frame.pack(fill='both', expand=True, padx=10, pady=10)
-
-        self.canvas = tk.Canvas(self.image_frame, bg='gray')
-        self.canvas.pack(fill='both', expand=True)
-        self.canvas.bind("<Button-1>", self.on_canvas_click)
-
-        # Нижняя панель управления
-        bottom_frame = ttk.Frame(self.calibration_frame)
-        bottom_frame.pack(fill='x', padx=10, pady=10)
-
-        self.calib_status_var = tk.StringVar(value="Выберите папку и загрузите изображения")
-        ttk.Label(bottom_frame, textvariable=self.calib_status_var).grid(row=0, column=0, columnspan=2, sticky='w')
-
-        ttk.Button(bottom_frame, text="↶ Удалить последнюю точку",
-                  command=self.remove_last_point).grid(row=1, column=0, pady=5)
-        ttk.Button(bottom_frame, text="🗑️ Очистить все точки",
-                  command=self.clear_points).grid(row=1, column=1, pady=5)
-        ttk.Button(bottom_frame, text="💾 Сохранить калибровку",
-                  command=self.save_calibration).grid(row=2, column=0, pady=5)
-        ttk.Button(bottom_frame, text="⏭️ Следующее изображение",
-                  command=self.next_calibration_image).grid(row=2, column=1, pady=5)
 
     def setup_manual_crop_tab(self):
         """Настраивает вкладку ручной обрезки"""
@@ -258,7 +209,7 @@ class DocumentScannerApp:
 
         # Новая галочка "Обрезать фотографии" (включена по умолчанию)
         self.enable_cropping_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(main_frame, text="✂️ Обрезать фотографии (требуется калибровка)",
+        ttk.Checkbutton(main_frame, text="✂️ Обрезать фотографии",
                        variable=self.enable_cropping_var,
                        command=self.on_cropping_toggle).grid(row=2, column=0, columnspan=3, pady=5, sticky='w')
 
@@ -276,8 +227,7 @@ class DocumentScannerApp:
         ttk.Label(main_frame, textvariable=self.model_status, wraplength=680).grid(
             row=11, column=0, columnspan=3, sticky="w")
 
-        # Статус калибровки
-        self.process_status_var = tk.StringVar(value="❌ Калибровка не выполнена")
+        self.process_status_var = tk.StringVar()
         ttk.Label(main_frame, textvariable=self.process_status_var, font=("Arial", 10)).grid(row=3, column=0, columnspan=3, pady=10)
 
         # Опция перезаписи файлов
@@ -362,12 +312,9 @@ class DocumentScannerApp:
         self.update_calibration_status()
 
     def current_settings(self):
-        calibration = self.profile_settings.calibration
-        if self.calibration_manager.is_complete():
-            calibration = Calibration.capture(self.calibration_manager.config)
         config = self.processing_config
         return ProcessorConfig(config.model, config.device, config.model_dir, config.strict,
-                               jpeg_quality=config.jpeg_quality, calibration=calibration)
+                               jpeg_quality=config.jpeg_quality)
 
     def save_profile(self):
         name = simpledialog.askstring("Save profile", "New profile name", parent=self.root)
@@ -425,11 +372,6 @@ class DocumentScannerApp:
     def on_cropping_toggle(self):
         self.update_calibration_status()
 
-    def browse_calibration_folder(self):
-        folder = filedialog.askdirectory(title="Выберите папку для калибровки")
-        if folder:
-            self.calib_input_var.set(folder)
-
     def browse_process_folder(self):
         folder = filedialog.askdirectory(title="Выберите папку для обработки")
         if folder:
@@ -454,153 +396,18 @@ class DocumentScannerApp:
         if folder:
             self.manual_crop_output_var.set(folder)
 
-    def load_calibration_images(self):
-        """Загружает изображения для калибровки"""
-        if not self.calib_input_var.get():
-            messagebox.showerror("Ошибка", "Выберите папку для калибровки!")
-            return
-
-        if self.calibration_manager.load_images_from_folder(self.calib_input_var.get()):
-            self.next_calibration_image()
-        else:
-            self.current_calibration_image = None
-            self.canvas.delete("all")
-            self.calib_status_var.set("Нет изображений")
-            messagebox.showerror("Ошибка", "\n".join(self.calibration_manager.read_errors)
-                                 or "В папке нет изображений для калибровки!")
-
-    def next_calibration_image(self):
-        """Загружает следующее изображение для калибровки"""
-        result = self.calibration_manager.get_next_calibration_image()
-        if self.calibration_manager.read_errors:
-            messagebox.showwarning("Ошибки чтения", "\n".join(self.calibration_manager.read_errors))
-        if result is None:
-            self.current_calibration_image = None
-            self.canvas.delete("all")
-            self.calib_status_var.set("Конец списка")
-            messagebox.showinfo("Информация", "Конец списка изображений для калибровки")
-            return
-
-        image, filename = result
-        self.current_calibration_image = image
-        self.display_calibration_image(image)
-
-        current, total = self.calibration_manager.get_progress()
-
-        if isinstance(filename, bytes):
-            filename = filename.decode("utf-8", errors="replace")
-
-        self.calib_status_var.set(f"Изображение {current}/{total}: {filename} - Отметьте 4 угла документа")
-
-    def display_calibration_image(self, image: np.ndarray):
-        """Отображает изображение на canvas"""
-        annotated = self.calibration_manager.get_annotated_image()
-        image_rgb = cv2.cvtColor(image if annotated is None else annotated, cv2.COLOR_BGR2RGB)
-
-        # Конвертируем в PIL Image
-        pil_image = Image.fromarray(image_rgb)
-
-        # Масштабируем для отображения
-        canvas_width = self.canvas.winfo_width()
-        canvas_height = self.canvas.winfo_height()
-
-        if canvas_width > 1 and canvas_height > 1:
-            # Масштабируем сохраняя пропорции
-            img_ratio = pil_image.width / pil_image.height
-            canvas_ratio = canvas_width / canvas_height
-
-            if img_ratio > canvas_ratio:
-                new_width = canvas_width
-                new_height = max(1, int(canvas_width / img_ratio))
-            else:
-                new_height = canvas_height
-                new_width = max(1, int(canvas_height * img_ratio))
-
-            pil_image = pil_image.resize((new_width, new_height), Image.Resampling.LANCZOS)
-
-        self.photo = ImageTk.PhotoImage(pil_image)
-        self.canvas.delete("all")
-        self.canvas.create_image(canvas_width // 2, canvas_height // 2, image=self.photo, anchor='center')
-
-        # Сохраняем размеры для преобразования координат
-        self.display_scale_x = image.shape[1] / pil_image.width
-        self.display_scale_y = image.shape[0] / pil_image.height
-        self.display_offset_x = (canvas_width - pil_image.width) // 2
-        self.display_offset_y = (canvas_height - pil_image.height) // 2
-
-    def on_canvas_click(self, event):
-        """Обработчик клика по canvas"""
-        if self.current_calibration_image is None:
-            return
-
-        # Убеждаемся что размеры для преобразования координат инициализированы
-        if not hasattr(self, 'display_scale_x') or not hasattr(self, 'display_scale_y'):
-            # Если еще не инициализированы, обновляем отображение
-            self.display_calibration_image(self.current_calibration_image)
-
-        # Преобразуем координаты canvas в координаты изображения
-        x_img = int((event.x - self.display_offset_x) * self.display_scale_x)
-        y_img = int((event.y - self.display_offset_y) * self.display_scale_y)
-
-        # Проверяем что клик внутри изображения
-        if (0 <= x_img < self.current_calibration_image.shape[1] and
-            0 <= y_img < self.current_calibration_image.shape[0]):
-
-            self.calibration_manager.add_point(x_img, y_img)
-
-            # Обновляем отображение
-            self.display_calibration_image(self.current_calibration_image)
-
-    def remove_last_point(self):
-        """Удаляет последнюю точку"""
-        self.calibration_manager.remove_last_point()
-        if self.current_calibration_image is not None:
-            self.display_calibration_image(self.current_calibration_image)
-
-    def clear_points(self):
-        """Очищает все точки"""
-        self.calibration_manager.clear_points()
-        if self.current_calibration_image is not None:
-            self.display_calibration_image(self.current_calibration_image)
-
-    def save_calibration(self):
-        """Сохраняет калибровку"""
-        if self.calibration_manager.save_calibration():
-            self.calibration_config = self.calibration_manager.config
-            self.manual_crop_manager.calibration_config = self.calibration_config
-            messagebox.showinfo("Успех", "Калибровка сохранена! Теперь можно обрабатывать изображения.")
-            self.update_calibration_status()
-        else:
-            messagebox.showerror("Ошибка", "Нужно отметить 4 точки для сохранения калибровки!")
-
     def update_calibration_status(self):
-        """Обновляет статус калибровки"""
-        if self.processing:
-            self.process_btn.config(state="disabled")
-            return
-        if self.enable_cropping_var.get():
-            # Если обрезка включена, проверяем калибровку
-            if self.calibration_manager.is_complete() or self.profile_settings.calibration:
-                self.process_status_var.set("✅ Калибровка выполнена")
-                self.process_btn.config(state='normal')
-            else:
-                self.process_status_var.set("❌ Калибровка не выполнена (отметьте 4 угла на калибровочных изображениях)")
-                self.process_btn.config(state='disabled')
-        else:
-            # Если обрезка отключена, кнопка всегда активна
-            self.process_status_var.set("✅ Обрезка отключена (JPEG будут перекодированы, остальные файлы скопированы)")
-            self.process_btn.config(state='normal')
+        """Refresh batch controls without requiring a calibration step."""
+        self.process_btn.config(state="disabled" if self.processing else "normal")
+        self.process_status_var.set(
+            "Автоматическая обрезка с проверкой границ" if self.enable_cropping_var.get()
+            else "JPEG будут перекодированы, остальные файлы скопированы"
+        )
 
     def start_processing(self, session_path=None, settings=None, *, create=False):
         """Запускает обработку изображений"""
         if self.processing:
             return
-        # Проверка только если обрезка включена
-        if (not session_path and self.enable_cropping_var.get() and not self.calibration_manager.is_complete()
-                and not self.profile_settings.calibration):
-            messagebox.showerror("Ошибка", "Сначала выполните калибровку или отключите опцию 'Обрезать фотографии'!")
-            return
-
         if not self.process_input_var.get():
             messagebox.showerror("Ошибка", "Выберите папку для обработки!")
             return
@@ -609,18 +416,13 @@ class DocumentScannerApp:
             messagebox.showerror("Ошибка", "Выберите папку для результатов!")
             return
 
-        # Snapshot settings on the Tk thread. Do not copy the full calibration image.
         source = self.process_input_var.get()
         output = self.process_output_var.get()
         crop = self.enable_cropping_var.get()
         overwrite = self.process_overwrite_var.get()
         config = deepcopy(self.processing_config)
-        manager = CalibrationManager(deepcopy(self.calibration_config))
-        manager.calibration_cells = deepcopy(self.calibration_manager.calibration_cells)
         if settings:
             config.jpeg_quality = settings.jpeg_quality
-        elif crop and self.profile_settings.calibration and not manager.is_complete():
-            self.profile_settings.calibration.apply(manager.config)
         events = SimpleQueue()
 
         def progress(current, total, filename):
@@ -636,8 +438,8 @@ class DocumentScannerApp:
                             raise ValueError("Session changed before processing")
                         stats = session_stats(session, progress)
                 elif crop:
-                    processor = CalibratedImageProcessor(config, manager.config)
-                    stats = processor.process_folder(source, output, manager, progress, overwrite)
+                    processor = CalibratedImageProcessor(config, CalibrationConfig())
+                    stats = processor.process_folder(source, output, None, progress, overwrite)
                 else:
                     files = images(source, COPY_EXTENSIONS)
                     stats = run_batch(files, output, None, config.jpeg_quality, overwrite, progress)
@@ -1023,6 +825,3 @@ def main(session=None, config=None, profile=None):
     if session:
         app.root.after_idle(lambda: app.open_session(session))
     app.root.mainloop()
-
-if __name__ == "__main__":
-    main()

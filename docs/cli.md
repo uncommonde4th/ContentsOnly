@@ -13,7 +13,7 @@ python -m pip install ".[gui]"
 python -m pip install ".[full]"
 ```
 
-The base installation provides classical processing. The `onnx` extra adds ONNX Runtime for CPU inference. The ML extra adds PyTorch, torchvision and Ultralytics. The desktop extra adds Pillow and requires Tk and a working display. No model weights are distributed. Use only trusted local checkpoints.
+The base installation provides classical processing. The `onnx` extra adds ONNX Runtime for CPU inference. The ML extra adds PyTorch, torchvision and Ultralytics. The desktop extra adds PySide6 Essentials and requires a working display. No model weights are distributed. Use only trusted local checkpoints.
 
 ```text
 contentsonly --help
@@ -136,7 +136,10 @@ contentsonly gui --session work.db
 
 A session holds an exclusive lock while open. Use `.db`, `.sqlite` or `.sqlite3`. Resume checks SHA-256 hashes, adds new direct children and retries unfinished work. Restore changed or missing originals and outputs from backups, or start a separate session in a new destination. A renamed file counts as a missing original and a new input. Keep folders stable during a run. Existing outputs are never replaced.
 
-The desktop **New crop session** button starts protected processing with the selected directories and settings. **Open and resume** checks the inventory and continues processing. Use the existing review queue to adjust a rectangle or keep the original frame. Each confirmation is committed immediately. Sessions use one fixed calibration, taken from the active desktop calibration when available. They exclude copy-only and overwrite modes.
+The [Qt desktop](archive.md) manages new sessions automatically.
+Use `gui --session work.db` for a trusted existing session. Opening displays
+saved progress. **Refresh and resume** verifies the inventory and processes
+new images. Use **Start review** or **Continue review** to check withheld crops.
 
 Processing commands and the desktop read `~/.config/contentsonly/config.toml` on Linux (respecting `XDG_CONFIG_HOME`) or `%APPDATA%\contentsonly\config.toml` on Windows. Set `CONTENTSONLY_CONFIG` or supply `--config PATH` to choose another file. Example TOML follows.
 
@@ -153,4 +156,4 @@ strict = true
 edge_threshold = 70
 ```
 
-Run `contentsonly batch originals -o processed --profile book --jpeg-quality 90`. Explicit options (including `--no-strict`) override the profile, then user defaults and built-in defaults. Use an absolute `model_dir` in TOML. Calibration is replaced as a unit. **Save profile** creates a new file under `config.profiles/` next to the configuration file. Resume always uses the stored settings. An occupied database or output conflict returns 7, a pending review returns 6 and input failures follow the usual error codes. Successful `session info` returns 0 even with pending work.
+Run `contentsonly batch originals -o processed --profile book --jpeg-quality 90`. Explicit options (including `--no-strict`) override the profile, then user defaults and built-in defaults. Use an absolute `model_dir` in TOML. Calibration is replaced as a unit. Resume always uses the stored settings. An occupied database or output conflict returns 7, a pending review returns 6 and input failures follow the usual error codes. Successful `session info` returns 0 even with pending work.

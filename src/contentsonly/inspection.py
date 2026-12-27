@@ -69,7 +69,7 @@ def doctor(model_dir: Path | None, verify: bool) -> dict:
 
     packages = {module: _dependency(module, distribution) for distribution, module in (
         ("numpy", "numpy"), ("opencv-python", "cv2"), ("Pillow", "PIL"),
-        ("tkinter", "tkinter"), ("torch", "torch"), ("torchvision", "torchvision"),
+        ("PySide6-Essentials", "PySide6"), ("tkinter", "tkinter"), ("torch", "torch"), ("torchvision", "torchvision"),
         ("ultralytics", "ultralytics"), ("onnxruntime", "onnxruntime"),
     )}
     packages["cv2"]["version"] = cv2.__version__

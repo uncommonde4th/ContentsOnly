@@ -119,6 +119,6 @@ jobs:
           fi
           gh release create "$tag" --verify-tag --draft --prerelease="$PRERELEASE" \
             --title "ContentsOnly $VERSION (runtime-only)" \
-            --notes "Windows and Linux x86_64. Includes ONNX Runtime CPU and heuristics. No model weights included. Verify downloads against SHA256SUMS." \
+            --notes "Windows and Linux x86_64. Includes the Qt desktop, CLI, ONNX Runtime CPU and heuristics. Extract to a writable folder and preserve data/ when upgrading. No model weights included. Verify downloads against SHA256SUMS." \
             "ContentsOnly-$VERSION-linux-x86_64.tar.gz" \
             "ContentsOnly-$VERSION-windows-x86_64.zip" SHA256SUMS

@@ -1,17 +1,22 @@
 """Local, single-writer SQLite sessions for protected folder processing."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 import hashlib
 import json
+import logging
 from pathlib import Path
 import shutil
 import sqlite3
+import tempfile
 from uuid import uuid4
+
+import cv2
 
 from .api import Processor
 from .config import ProcessorConfig
 from .exceptions import ConfigurationError, ModelError, OutputConflict, ReadError
 from .io.files import EXTENSIONS, decode, process_entry, process_paths
-from .io.safe_output import images, publish, save_result
+from .io.safe_output import encoding_params, images, publish, save_result
 from .reports import item_data, utc_now
 from .results import BatchReport, Diagnostic, FileAction, FileRecord, Status
 
@@ -52,6 +57,63 @@ def _restore(data: dict, source: Path, target: Path) -> FileRecord:
 def _problem(source, code, message, *, conflict=False):
     return FileRecord(source, FileAction.CONFLICT if conflict else FileAction.FAILED,
                       diagnostics=(Diagnostic(code, message),))
+
+
+class _ReadAhead:
+    """Overlap a single verified decode with inference. Keep SQLite on its owner thread."""
+
+    def __init__(self, executor, following):
+        self.executor = executor
+        self.following = following
+        self.next_path = self.future = None
+
+    def read(self, source):
+        future, self.future = self.future, None
+        if future is not None and self.next_path == source:
+            image = future.result()
+        else:
+            image = decode(source)
+        if source in self.following:
+            path, sha = self.following[source]
+            self.next_path = path
+            self.future = self.executor.submit(self._load, path, sha)
+        return image
+
+    @staticmethod
+    def _load(path, sha):
+        if path.is_symlink() or not path.is_file():
+            raise ReadError(f"Source missing or linked: {path}")
+        return decode(path, expected_sha=sha)
+
+
+class ReviewCache:
+    """Bounded, process-local encoded proposals. Never publish without confirmation."""
+
+    def __init__(self, limit=192 * 1024**2):
+        self.remaining = limit
+        self.entries = {}
+
+    def prepare(self, key, source, quality, bounds, image):
+        if self.remaining <= 0:
+            return
+        x, y, right, bottom = bounds
+        try:
+            ok, data = cv2.imencode(source.suffix, image[y:bottom, x:right],
+                                    encoding_params(source, quality))
+        except cv2.error:
+            logging.getLogger(__name__).debug("Cannot cache proposal", exc_info=True)
+            return
+        if ok and data.nbytes <= self.remaining:
+            self.entries[key] = (tuple(bounds), data)
+            self.remaining -= data.nbytes
+
+    def take(self, key, bounds):
+        cached = self.entries.pop(key, None)
+        if cached is not None:
+            self.remaining += cached[1].nbytes
+            if cached[0] == bounds:
+                return cached[1]
+        return None
 
 
 class Session:
@@ -113,6 +175,7 @@ class Session:
             raise ReadError(f"Cannot open session: {exc}") from exc
         self._db.row_factory = sqlite3.Row
         self._processor = None
+        self._review_cache = None
         try:
             db = self._db
             db.execute("PRAGMA trusted_schema=OFF")
@@ -138,6 +201,7 @@ class Session:
                     or not Path(self.config.model_dir).is_absolute() or not Path(self.config.pose_dir).is_absolute()):
                 raise ConfigurationError("Invalid session settings")
             self._check_roots()
+            db.execute("CREATE TABLE IF NOT EXISTS approvals (id TEXT UNIQUE NOT NULL)")
             db.commit()
         except BaseException as exc:
             self.close()
@@ -209,6 +273,9 @@ class Session:
         data = json.dumps(item_data(record))
         intent = json.loads(self._row(record.source.name)["intent"] or "{}")
         with self._db:
+            if intent.get("decision"):
+                self._db.execute("INSERT OR REPLACE INTO approvals(id) SELECT id FROM files WHERE name=?",
+                                 (record.source.name,))
             self._db.execute("""UPDATE files SET record=?, proposal=coalesce(proposal,?),
                 output_sha=?, decision=?, intent=NULL, issue=NULL WHERE name=?""",
                 (data, data if record.status == Status.NEEDS_REVIEW else None,
@@ -221,7 +288,18 @@ class Session:
             raise OutputConflict(f"Linked output: {target}")
         if row["intent"]:
             intent = json.loads(row["intent"])
-            if target.exists():
+            if "backup" in intent:
+                folder = intent["backup"]
+                if Path(folder).name != folder or not folder.startswith(".contentsonly-"):
+                    raise OutputConflict("Invalid backup directory")
+                backup = self.destination / folder / source.name
+                if (not target.exists() and not backup.parent.is_symlink()
+                        and backup.is_file() and not backup.is_symlink()
+                        and digest(backup) == row["output_sha"]):
+                    return self._restore_review(row)
+                if not target.is_file() or digest(target) != row["output_sha"]:
+                    raise OutputConflict(f"Unexpected output: {target}")
+            elif target.exists():
                 if not target.is_file() or digest(target) != intent["sha"]:
                     raise OutputConflict(f"Unexpected output: {target}")
                 saved = _restore(intent["record"], source, target)
@@ -240,10 +318,71 @@ class Session:
                 return record
         return None
 
-    def resume(self, *, progress=None, on_item=None) -> BatchReport:
-        """Reconcile the inventory and emit a full snapshot, including previous decisions."""
+    def snapshot(self) -> BatchReport:
+        """Read stored decisions without discovery, inference or file verification."""
+        items = []
+        for row in self._db.execute("SELECT * FROM files ORDER BY name"):
+            source, target = self._paths(row["name"])
+            data = row["issue"] or row["record"]
+            if not data or row["intent"]:
+                items.append(_problem(source, "incomplete", "Refresh required"))
+            else:
+                items.append(_restore(json.loads(data), source, target))
+        return BatchReport(tuple(items))
+
+    def last_confirmation(self) -> str | None:
+        """Return the last recorded manual approval, if its order is known."""
+        row = self._db.execute("SELECT id FROM approvals ORDER BY rowid DESC LIMIT 1").fetchone()
+        return row[0] if row else None
+
+    def _restore_review(self, row):
+        source, target = self._paths(row["name"])
+        proposal = _restore(json.loads(row["proposal"]), source, target)
+        if proposal.status != Status.NEEDS_REVIEW:
+            raise ConfigurationError("Invalid proposal")
+        with self._db:
+            self._db.execute("""UPDATE files SET record=proposal, output_sha=NULL,
+                decision=NULL, intent=NULL, issue=NULL WHERE id=?""", (row["id"],))
+            self._db.execute("DELETE FROM approvals WHERE id=?", (row["id"],))
+        return proposal
+
+    def reopen(self, file_id: str, expected_sha: str) -> FileRecord:
+        """Return a verified manual result to review, retaining a private backup."""
+        self._check_roots()
+        row = self._db.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
+        if (not row or not row["decision"] or not row["proposal"] or row["intent"]
+                or not expected_sha or expected_sha != row["output_sha"]):
+            raise OutputConflict("Decision changed")
+        record = self._reconcile(row)
+        if not record or not record.output or record.output.stat().st_nlink != 1:
+            raise OutputConflict("Decision changed")
+        proposal = _restore(json.loads(row["proposal"]), *self._paths(row["name"]))
+        if proposal.status != Status.NEEDS_REVIEW:
+            raise ConfigurationError("Invalid proposal")
+        folder = Path(tempfile.mkdtemp(prefix=".contentsonly-", dir=self.destination))
+        with self._db:
+            self._db.execute("UPDATE files SET intent=? WHERE id=?",
+                             (json.dumps(dict(backup=folder.name)), file_id))
+        record.output.rename(folder / row["name"])
+        return self._restore_review(row)
+
+    def resume(self, *, progress=None, on_item=None, prefetch: bool = False) -> BatchReport:
+        """Reconcile the inventory and emit a full snapshot, including previous decisions.
+
+        With prefetch enabled, decode one additional image in a worker. Inference,
+        publication, database commits and callbacks remain sequential.
+        """
         self._discover()
-        files = [self._paths(row[0])[0] for row in self._db.execute("SELECT name FROM files ORDER BY name")]
+        rows = self._db.execute(
+            "SELECT name, sha, record IS NULL AND intent IS NULL FROM files ORDER BY name"
+        )
+        files, candidates = [], []
+        for name, sha, fresh in rows:
+            source, target = self._paths(name)
+            files.append(source)
+            if prefetch and fresh and sha and not target.exists() and not target.is_symlink():
+                candidates.append((source, sha))
+        reader = None
         pending = set()
         issues = set()
 
@@ -267,7 +406,18 @@ class Session:
                     processor.registry.bind(processor._engine, device=self.config.device, snapshot=self._recipes)
                 self._processor = processor
             pending.add(source)
-            item = process_entry(source, self.destination / source.name, self._processor.process_file,
+            process = self._processor.process_file
+            if self._review_cache is not None or reader is not None:
+                def cache(path, bounds, image):
+                    self._review_cache.prepare((self.id, row["id"], row["sha"]), path,
+                                               self.config.jpeg_quality, bounds, image)
+
+                def process(path):
+                    return self._processor.process_file(
+                        path, _on_review=cache if self._review_cache is not None else None,
+                        _decode=reader.read if reader else None)
+
+            item = process_entry(source, self.destination / source.name, process,
                                  before_publish=self._prepare)
             if item.action in (FileAction.WITHHELD, FileAction.SKIPPED):
                 self._verify(self._row(source.name))
@@ -284,7 +434,12 @@ class Session:
             if on_item:
                 on_item(item)
 
-        return process_paths(files, visit, progress, commit)
+        if len(candidates) < 2:
+            return process_paths(files, visit, progress, commit)
+        following = {path: nxt for (path, _), nxt in zip(candidates, candidates[1:])}
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            reader = _ReadAhead(executor, following)
+            return process_paths(files, visit, progress, commit)
 
     def info(self) -> dict:
         """Return persisted metadata without inference or discovery."""
@@ -307,10 +462,7 @@ class Session:
         if record is None or record.status != Status.NEEDS_REVIEW:
             raise OutputConflict("File is not awaiting review")
         source, target = self._paths(row["name"])
-        image = decode(source)
         w, h = record.source_size
-        if image.shape[1::-1] != (w, h):
-            raise ReadError("Source dimensions changed")
         full = bounds is None
         if full:
             bounds = (0, 0, w, h)
@@ -324,9 +476,57 @@ class Session:
         def prepare(temp):
             self._prepare(saved, temp, "full_frame" if full else "crop")
 
+        encoded = None
+        if self._review_cache is not None:
+            encoded = self._review_cache.take((self.id, file_id, row["sha"]), bounds)
         if full:
             publish(target, {source}, False, lambda tmp: shutil.copyfile(source, tmp), before_publish=prepare)
+        elif encoded is not None:
+            publish(target, {source}, False, lambda tmp: tmp.write_bytes(encoded), before_publish=prepare)
         else:
+            image = decode(source)
+            if image.shape[1::-1] != (w, h):
+                raise ReadError("Source dimensions changed")
             save_result(target, image[y:bottom, x:right], source, self.config.jpeg_quality, before_publish=prepare)
         self._finish(saved)
         return saved
+
+    def export_zip(self, target: str | Path, *, include_originals: bool = False,
+                   progress=None) -> None:
+        """Publish a complete session snapshot without accepting pending crops."""
+        from zipfile import ZipFile
+
+        self._check_roots()
+        target = Path(target)
+        if target.suffix.lower() != ".zip" or target.exists() or target.is_symlink():
+            raise OutputConflict("Choose a new ZIP file")
+        rows = list(self._db.execute("SELECT * FROM files ORDER BY name"))
+        if not rows:
+            raise ReadError("Empty session")
+
+        def write(temp):
+            with ZipFile(temp, "w") as archive:
+                for index, row in enumerate(rows, 1):
+                    name = row["name"]
+                    if row["issue"] or row["intent"] or "\\" in name or ":" in name:
+                        raise OutputConflict(f"Unresolved session file: {name}")
+                    record = self._reconcile(row)
+                    if record is None:
+                        raise OutputConflict(f"Unresolved session file: {name}")
+                    if record.action == FileAction.SAVED:
+                        path, expected = record.output, row["output_sha"]
+                    else:
+                        if record.status != Status.UNCHANGED and not include_originals:
+                            raise OutputConflict("Originals require confirmation")
+                        path, expected = record.source, row["sha"]
+                    checksum = hashlib.sha256()
+                    with path.open("rb") as src, archive.open(name, "w", force_zip64=True) as dst:
+                        while chunk := src.read(1024 * 1024):
+                            checksum.update(chunk)
+                            dst.write(chunk)
+                    if checksum.hexdigest() != expected:
+                        raise ReadError(f"File changed during export: {name}")
+                    if progress:
+                        progress(index, len(rows))
+
+        publish(target, set(), False, write)

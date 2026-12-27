@@ -1,4 +1,4 @@
-include docs/python-api.md docs/cli.md docs/report-format.md docs/detectors.md
+include docs/archive.md docs/python-api.md docs/cli.md docs/report-format.md docs/detectors.md
 exclude README.md
 prune tests
 global-exclude *.pt *.onnx *.pyc

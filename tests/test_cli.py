@@ -39,6 +39,7 @@ class CLI(unittest.TestCase):
         self.env = dict(os.environ, PYTHONPATH=os.pathsep.join((str(self.home), str(SRC))),
                         CONTENTSONLY_MODEL_DIR=str(self.models), PYTHONUTF8="1")
         self.env.pop("DISPLAY", None)
+        self.env.pop("WAYLAND_DISPLAY", None)
         self.command = [sys.executable, "-B", "-m", "contentsonly"]
 
     def invoke(self, *args, code=0):
@@ -55,7 +56,7 @@ class CLI(unittest.TestCase):
         (self.home / "sitecustomize.py").write_text("""
 import sys
 def audit(event, args):
-    if event == 'import' and args[0].split('.')[0] in ('torch','tkinter','ultralytics'):
+    if event == 'import' and args[0].split('.')[0] in ('torch','tkinter','ultralytics','PySide6'):
         raise RuntimeError(args[0])
     if event in ('socket.connect', 'socket.getaddrinfo'):
         raise RuntimeError('network')

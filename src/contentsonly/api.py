@@ -45,7 +45,8 @@ class Processor:
         result = self._engine.process(image, safe=self.config.safe)
         return replace(result, _jpeg_quality=self.config.jpeg_quality)
 
-    def process_file(self, path: str | Path) -> Result:
+    def process_file(self, path: str | Path, *, _on_review=None,
+                     _decode: Callable[[Path], np.ndarray] | None = None) -> Result:
         """Read an oriented image and return a result without writing it."""
         from .io.files import decode
 
@@ -53,7 +54,11 @@ class Processor:
             source = Path(path).resolve()
         except OSError as exc:
             raise ReadError(f"Cannot resolve {path}: {exc}") from exc
-        return replace(self.process(decode(source)), source=source)
+        image = (_decode or decode)(source)
+        result = replace(self.process(image), source=source)
+        if _on_review is not None and result.needs_review and result.bounds:
+            _on_review(source, result.bounds, image)
+        return result
 
     def process_item(self, source: str | Path, output: str | Path | None = None) -> FileRecord:
         """Analyze one path, optionally publishing a crop to the exact output path."""

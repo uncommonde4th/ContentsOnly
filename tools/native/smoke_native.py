@@ -11,7 +11,8 @@ import tarfile
 import tempfile
 import zipfile
 
-from PIL import Image, ImageDraw
+import cv2
+import numpy as np
 from onnx import TensorProto, helper
 
 from contentsonly.detectors.registry import BUILTINS
@@ -65,15 +66,15 @@ def smoke(app: Path, work: Path, bundled: bool) -> None:
     assert error.stderr and not error.stdout
     doctor = json.loads(run(cli, "doctor", "--verify-models", "--json").stdout)
     packages = doctor["packages"]
-    assert all(packages[k]["present"] for k in ("tkinter", "PIL", "onnxruntime", "cv2", "numpy"))
-    assert not any(packages[k]["present"] for k in ("torch", "torchvision", "ultralytics"))
+    assert all(packages[k]["present"] for k in ("PySide6", "onnxruntime", "cv2", "numpy"))
+    assert not any(packages[k]["present"] for k in ("torch", "torchvision", "ultralytics", "tkinter", "PIL"))
     seg = next(m for m in doctor["models"] if m["id"] == "seg62-onnx")
     assert seg["verification"] == ("passed" if bundled else "not_installed"), seg
 
     page = work / "Лист 01.png"
-    image = Image.new("RGB", (640, 480))
-    ImageDraw.Draw(image).rectangle((160, 100, 479, 379), fill="white")
-    image.save(page)
+    image = np.zeros((480, 640, 3), np.uint8)
+    image[100:380, 160:480] = 255
+    page.write_bytes(cv2.imencode(".png", image)[1].tobytes())
     models = work / "models"
     synthetic_model(models)
     for extra, expected in [(["--model-dir", models, "--model", "synthetic", "--strict"], "Synthetic"),
@@ -88,8 +89,11 @@ def smoke(app: Path, work: Path, bundled: bool) -> None:
         if expected == "Synthetic":
             assert item["bounds"] and item["confidence"] > 0.9, item
         print("Verified", expected, item["runtime"], item["status"])
+    assert not (app / "data").exists()
     run(gui, "--smoke-test")
-    print("Verified desktop startup and Tk image resources")
+    assert (app / "data/settings.ini").is_file()
+    assert (app / "licenses/LGPL-3.0-only.txt").is_file()
+    print("Verified desktop startup and Qt image resources")
 
 
 def check(folder: Path, bundled: bool) -> None:

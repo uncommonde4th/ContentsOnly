@@ -2,7 +2,10 @@
 
 Keep the extracted directory intact, including `_internal`. No Python installation is required.
 Use the x86-64 build for your operating system. Linux requires a compatible glibc and desktop libraries.
-The desktop client needs a display. The CLI works without one.
+The Qt Widgets desktop needs a display and a writable application folder.
+Settings and sessions live in `data/` beside the executables. Preserve this
+folder when upgrading. Keep photos outside the application folder.
+See [Desktop guide](docs/archive.md). The CLI works without one.
 
 ## Windows
 
@@ -44,6 +47,12 @@ Use a separate output directory. Review withheld proposals in the desktop client
 Exit code 6 indicates pending review. Existing files are protected.
 
 ## Notices
+
+Qt, PySide6 Essentials and Shiboken6 are dynamically loaded from `_internal`.
+The corresponding package versions are listed in `BUILD.txt`. See the
+[Qt sources](https://download.qt.io/official_releases/qt/) and
+[Qt for Python sources](https://code.qt.io/cgit/pyside/pyside-setup.git/).
+The LGPLv3 and GPLv3 texts are included under `licenses/`.
 
 Dependency license texts and notices are under `licenses/`. The project has no standalone license file
 in this checkout. This build grants no additional redistribution rights for ContentsOnly, trained weights

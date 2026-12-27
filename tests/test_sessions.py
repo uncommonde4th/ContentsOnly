@@ -54,6 +54,57 @@ class Sessions(unittest.TestCase):
         self.assertEqual(proc.returncode, code, proc.stderr)
         return json.loads(proc.stdout) if proc.stdout else None
 
+    def test_prefetch_order_and_failure(self):
+        self.page()
+        (self.source / "b.png").write_bytes(b"broken")
+        self.page("c.png")
+        with self.create() as session:
+            seen = []
+            report = session.resume(prefetch=True, on_item=lambda item: seen.append(item.source.name))
+            self.assertEqual(seen, ["a.png", "b.png", "c.png"])
+            self.assertEqual([item.action for item in report.items],
+                             [FileAction.SAVED, FileAction.FAILED, FileAction.SAVED])
+            self.assertFalse((self.out / "b.png").exists())
+
+    def test_prefetch_changed_after_decode(self):
+        from threading import Event
+        from contentsonly.io.files import decode
+
+        self.page()
+        second = self.page("b.png")
+        ready = Event()
+
+        def read(path, **kwargs):
+            image = decode(path, **kwargs)
+            if path == second:
+                ready.set()
+            return image
+
+        def change(item):
+            if item.source != second:
+                self.assertTrue(ready.wait(5))
+                second.write_bytes(b"changed")
+
+        with self.create() as session, patch("contentsonly.sessions.decode", read):
+            report = session.resume(prefetch=True, on_item=change)
+            self.assertEqual(report.items[1].action, FileAction.FAILED)
+            self.assertFalse((self.out / "b.png").exists())
+
+    def test_prefetch_interruption_and_resume(self):
+        self.page()
+        self.page("b.png")
+        with self.create() as session:
+            with self.assertRaises(KeyboardInterrupt):
+                session.resume(prefetch=True, on_item=Mock(side_effect=KeyboardInterrupt))
+            self.assertTrue((self.out / "a.png").exists())
+            self.assertFalse((self.out / "b.png").exists())
+        with Session(self.db) as session:
+            self.assertEqual(session.resume(prefetch=True).saved, 2)
+            with patch.object(Processor, "process_file", side_effect=AssertionError), patch(
+                "contentsonly.sessions.decode", side_effect=AssertionError
+            ):
+                self.assertEqual(session.resume(prefetch=True).saved, 2)
+
     def test_interruption_and_lock(self):
         self.page()
         self.page("b.png")

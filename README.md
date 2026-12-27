@@ -1,23 +1,25 @@
-# ContentsOnly v1.0.0
+# ContentsOnly
 
-Автоматическая обрезка документов из фотографий.
+Offline document cropping and manual review for archival photographs.
 
-## 📥 Скачать
+## Desktop for Linux and Windows
 
-### Linux
-- **[ContentsOnly_linux_x86_64.tar.gz](ContentsOnly_linux_x86_64.tar.gz)** - Portable версия
-- Распакуйте и запустите: `./ContentsOnly`
+Download the matching x86-64 archive from [Releases](https://github.com/uncommonde4th/ContentsOnly/releases).
+For the Qt client (0.4.0a3), extract the entire archive to a writable folder.
+Start `ContentsOnly-GUI.exe` on Windows or `./ContentsOnly-GUI` on Linux.
+Keep the `data/` folder when upgrading to preserve sessions and preferences.
 
-### Windows
-- *Скоро будет...*
+The runtime-only distribution includes OpenCV and ONNX Runtime CPU.
+Trained model weights are distributed separately only where permitted.
+Without local weights, the default detector uses classical heuristics.
 
-## 🚀 Быстрый старт
+## From source
 
-1. **Скачайте** подходящую версию для вашей ОС
-2. **Распакуйте** архив
-3. **Запустите** программу:
-   ```bash
-   # Linux
-   tar -xzf ContentsOnly_linux_x86_64.tar.gz
-   cd build/exe.linux-x86_64-3.13/
-   ./ContentsOnly
+Use Python 3.14 in a virtual environment.
+
+```bash
+python -m pip install ".[gui,onnx]"
+contentsonly gui
+```
+
+[Desktop](docs/archive.md) · [CLI](docs/cli.md) · [Python API](docs/python-api.md) · [Models](docs/detectors.md) · [Release process](docs/releases.md)

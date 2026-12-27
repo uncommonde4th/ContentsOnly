@@ -71,7 +71,7 @@ def verified_graph(path: Path) -> bytes:
 
 def write_notices(app: Path, bundled: bool, opencv: str) -> None:
     licenses = app / "licenses"
-    shutil.copytree(HERE / "notices", licenses)
+    shutil.copytree(HERE / "notices", licenses, ignore=shutil.ignore_patterns("Tk.txt", "Tcl.txt"))
     prefix = Path(sys.base_prefix)
     candidates = [prefix / "LICENSE.txt", Path(sysconfig.get_path("stdlib")) / "LICENSE.txt"]
     python_license = next((p for p in candidates if p.is_file()), None)
@@ -81,10 +81,13 @@ def write_notices(app: Path, bundled: bool, opencv: str) -> None:
     lines = [f"ContentsOnly {version('contentsonly')}", f"Python {platform.python_version()}",
              f"Platform {platform.system()} x86_64",
              f"Private Seg62 SHA-256 {seg62()[1]}" if bundled else "runtime-only - no model weights included"]
-    for package in ("numpy", opencv, "pillow", "onnxruntime", "protobuf",
+    for package in ("numpy", opencv, "PySide6-Essentials", "shiboken6", "onnxruntime", "protobuf",
                     "flatbuffers", "packaging", "pyinstaller"):
         dist = distribution(package)
         lines.append(f"{package} {dist.version}")
+        if package in ("PySide6-Essentials", "shiboken6"):
+            (licenses / f"{package}.txt").write_text(dist.read_text("METADATA"), encoding="utf-8")
+            continue
         for item in dist.files:
             if not any(token in item.name.lower() for token in ("license", "notice", "copying", "privacy.md")):
                 continue
@@ -98,7 +101,7 @@ def write_notices(app: Path, bundled: bool, opencv: str) -> None:
     (app / "BUILD.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     shutil.copyfile(HERE / "README.md", app / "README.md")
     (app / "docs").mkdir()
-    for name in ("cli.md", "detectors.md", "python-api.md", "report-format.md"):
+    for name in ("archive.md", "cli.md", "detectors.md", "python-api.md", "report-format.md"):
         shutil.copyfile(ROOT / "docs" / name, app / "docs" / name)
 
 
