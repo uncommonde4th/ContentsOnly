@@ -21,7 +21,7 @@ from contentsonly.gui.manual_crop import ManualCropConfig, ManualCropManager
 
 class Sessions(unittest.TestCase):
     def setUp(self):
-        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve(strict=True)
         self.source = self.home / "Вход фото"
         self.source.mkdir()
         self.out = self.home / "result"

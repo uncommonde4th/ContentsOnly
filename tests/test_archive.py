@@ -28,17 +28,36 @@ class ArchiveTests(unittest.TestCase):
 
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.source = Path(tmp.name) / "Листы"
+        # Windows TEMP can use a short path while sessions store expanded paths.
+        root = Path(tmp.name).resolve(strict=True)
+        self.source = root / "Листы"
         self.source.mkdir()
-        self.out = Path(tmp.name) / "out"
+        self.out = root / "out"
         self.out.mkdir()
-        self.db = Path(tmp.name) / "test.db"
+        self.db = root / "test.db"
         self.original = cv2.imencode(".png", np.full((80, 120, 3), 200, np.uint8))[1].tobytes()
         for name in ("01.png", "02.png"):
             (self.source / name).write_bytes(self.original)
-        from PySide6.QtCore import QSettings
+        from PySide6.QtCore import QSettings, QTimer
+        from PySide6.QtWidgets import QMessageBox
 
-        self.window = Archive(QSettings(str(Path(tmp.name) / "test.ini"), QSettings.IniFormat))
+        # A modal message starts a nested event loop, blocking the test timeout.
+        # Allow scheduled clicks first, then fail with the actual dialog text.
+        self.unexpected_dialogs = []
+
+        def dismiss_message():
+            dialog = self.app.activeModalWidget()
+            if isinstance(dialog, QMessageBox):
+                self.unexpected_dialogs.append((dialog.windowTitle(), dialog.text()))
+                dialog.reject()
+
+        timer = QTimer()
+        timer.timeout.connect(dismiss_message)
+        timer.start(1000)
+        self.addCleanup(self.assertEqual, self.unexpected_dialogs, [], "Unexpected Qt dialog")
+        self.addCleanup(timer.stop)
+
+        self.window = Archive(QSettings(str(root / "test.ini"), QSettings.IniFormat))
         self.window.show()
         self.addCleanup(self.window.close)
         self.editor = self.window.editor
@@ -49,6 +68,7 @@ class ArchiveTests(unittest.TestCase):
             self.assertLess(time.monotonic(), end)
             self.app.processEvents()
             time.sleep(0.005)
+        self.assertFalse(self.unexpected_dialogs)
         self.assertIsNone(self.window.batch.error)
 
     def create(self):
