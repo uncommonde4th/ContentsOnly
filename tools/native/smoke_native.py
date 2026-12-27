@@ -35,6 +35,22 @@ def synthetic_model(folder: Path) -> None:
     (folder / "synthetic.json").write_text(json.dumps(spec), encoding="utf-8")
 
 
+def check_xcb(app: Path) -> None:
+    """Check the extracted Qt plugin using the PyInstaller loader search path."""
+    internal = app / "_internal"
+    plugin = internal / "PySide6/Qt/plugins/platforms/libqxcb.so"
+    if not plugin.is_file():
+        raise FileNotFoundError(f"Missing Qt X11 plugin: {plugin}")
+    paths = [str(internal), os.environ.get("LD_LIBRARY_PATH", "")]
+    env = dict(os.environ, LD_LIBRARY_PATH=os.pathsep.join(filter(None, paths)), LC_ALL="C")
+    result = subprocess.run(["ldd", str(plugin)], env=env, capture_output=True,
+                            text=True, errors="replace", timeout=30)
+    report = result.stdout + result.stderr
+    if result.returncode or "not found" in report:
+        raise RuntimeError(f"Unresolved Qt X11 dependencies for {plugin}\n{report}")
+    print("Verified Qt X11 plugin dependencies")
+
+
 def smoke(app: Path, work: Path, bundled: bool) -> None:
     inventory = (app / "BUILD.txt").read_text(encoding="utf-8")
     assert ("runtime-only" in inventory) == (not bundled)
@@ -58,7 +74,8 @@ def smoke(app: Path, work: Path, bundled: bool) -> None:
     def run(*cmd, codes=(0,)):
         result = subprocess.run(cmd, cwd=work, env=env, capture_output=True, timeout=60)
         if result.returncode not in codes:
-            raise RuntimeError(f"{cmd} exited {result.returncode}: {result.stderr!r} {result.stdout!r}")
+            details = (result.stderr + result.stdout).decode("utf-8", errors="replace")
+            raise RuntimeError(f"{cmd} exited {result.returncode}\n{details}")
         return result
 
     assert run(cli, "--version").stdout.decode().strip() == "contentsonly " + version("contentsonly")
@@ -90,6 +107,8 @@ def smoke(app: Path, work: Path, bundled: bool) -> None:
             assert item["bounds"] and item["confidence"] > 0.9, item
         print("Verified", expected, item["runtime"], item["status"])
     assert not (app / "data").exists()
+    if not WINDOWS and env.get("QT_QPA_PLATFORM") == "xcb":
+        check_xcb(app)
     run(gui, "--smoke-test")
     assert (app / "data/settings.ini").is_file()
     assert (app / "licenses/LGPL-3.0-only.txt").is_file()

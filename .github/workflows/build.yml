@@ -48,13 +48,20 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libxcb-cursor0 libxkbcommon-x11-0 libegl1 libgl1
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth libegl1 libgl1 libx11-xcb1 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 \
+            libxcb-sync1 libxcb-util1 libxcb-xfixes0 libxcb-xkb1
       - name: Install runtime and build dependencies
         run: python tools/native/build_native.py --install
       - name: Build native launchers without weights
         run: python tools/native/build_native.py
       - name: Check Linux archive with virtual display
         if: runner.os == 'Linux'
+        env:
+          QT_QPA_PLATFORM: xcb
+          QT_DEBUG_PLUGINS: "1"
         run: xvfb-run -a python tools/native/smoke_native.py dist/native
       - name: Check Windows archive and executable subsystems
         if: runner.os == 'Windows'
