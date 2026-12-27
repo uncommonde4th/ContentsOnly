@@ -61,13 +61,17 @@ def publish(target, originals, overwrite, write, *, before_publish=None):
         temp.unlink(missing_ok=True)
 
 
+def is_jpeg(path: Path) -> bool:
+    return path.suffix.lower() in {".jpg", ".jpeg"}
+
+
 def encoding_params(target, quality):
-    return [cv2.IMWRITE_JPEG_QUALITY, quality] if target.suffix.lower() in {".jpg", ".jpeg"} else []
+    return [cv2.IMWRITE_JPEG_QUALITY, quality] if is_jpeg(target) else []
 
 
 def save_image(target, image, quality, originals, overwrite=False, *, before_publish=None):
     def write(temp):
-        params = [cv2.IMWRITE_JPEG_QUALITY, quality] if temp.suffix.lower() in {".jpg", ".jpeg"} else []
+        params = encoding_params(temp, quality)
         if os.name == "nt" and not str(temp).isascii():
             ok, data = cv2.imencode(temp.suffix, image, params)
             if ok:
@@ -102,7 +106,7 @@ def run_batch(files, output, transform, quality, overwrite, progress):
         reason = None
         try:
             check_target(target, originals, overwrite)
-            if transform is None and source.suffix.lower() not in {".jpg", ".jpeg"}:
+            if transform is None and not is_jpeg(source):
                 publish(target, originals, overwrite, lambda temp: shutil.copy2(source, temp))
                 status = "processed"
             else:

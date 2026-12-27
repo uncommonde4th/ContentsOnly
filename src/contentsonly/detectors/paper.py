@@ -24,7 +24,10 @@ def finish(prob: np.ndarray, geometry: tuple[int, ...]):
     """Recover the binary source mask, confidence and joint document outline."""
     x, y, width, height, w, h = geometry
     roi = prob[y:y+height, x:x+width]
-    mask = np.uint8(cv2.resize(roi, (w, h)) >= .5) * 255
+    resized = cv2.resize(roi, (w, h))
+    # OpenCV treats short column vectors as scalars.
+    mask = (np.uint8(resized >= .5) * 255 if w == 1 and h <= 4
+            else cv2.compare(resized, 0.5, cv2.CMP_GE))
     foreground = roi[roi >= .5]
     score = float(foreground.mean()) if foreground.size else None
     return paper_detection(mask, score)

@@ -1,7 +1,7 @@
 import logging
 import shutil
 
-from contentsonly.io.safe_output import images, publish, read_frame, save_image
+from contentsonly.io.safe_output import images, is_jpeg, publish, read_frame, read_image, save_image
 from contentsonly.core import geometry
 import cv2
 import numpy as np
@@ -551,15 +551,18 @@ class ManualCropManager:
             return self.current_image[y:y + h, x:x + w]
         return geometry.rectangular_crop(self.current_image, self.current_points)
 
-    def save_full_frame(self, output_path, overwrite=False):
-        """Confirm the original frame without lossy conversion or calibration."""
+    def save_full_frame(self, output_path, overwrite=False, *, jpeg_quality=85):
+        """Save the uncalibrated full frame with the selected JPEG quality."""
         source = self.current_path
         if source is None:
             self.last_error = "Нет текущего изображения"
             return False
         self.save_warning = None
         try:
-            publish(output_path, self.originals, overwrite, lambda temp: shutil.copyfile(source, temp))
+            if is_jpeg(Path(output_path)):
+                save_image(output_path, read_image(source), int(jpeg_quality), self.originals, overwrite)
+            else:
+                publish(output_path, self.originals, overwrite, lambda temp: shutil.copyfile(source, temp))
         except Exception as exc:
             self.last_error = str(exc)
             return False

@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QFileDialog,
+    QDialogButtonBox,
     QHBoxLayout,
     QLineEdit,
     QVBoxLayout,
@@ -16,12 +17,13 @@ from PySide6.QtWidgets import (
 from contentsonly.io.files import EXTENSIONS
 from contentsonly.io.safe_output import images
 
+from .archive_zip import is_zip
 from .archive_ui import PICKER_OPTIONS, button, label
 
 
-def free_output(source, reserved):
+def free_output(source, reserved, suffix="_cropped"):
     """Suggest a sibling without reusing a file, link or session destination."""
-    base = source.name + "_cropped"
+    base = (source.stem if is_zip(source) else source.name) + suffix
     for number in count(1):
         candidate = source.with_name(base if number == 1 else f"{base}_{number}")
         if (
@@ -30,6 +32,34 @@ def free_output(source, reserved):
             and candidate.resolve() not in reserved
         ):
             return candidate
+
+
+class SourcePicker(QFileDialog):
+    """Navigate folders normally and accept either a directory or a ZIP."""
+
+    def __init__(self, parent, language, initial):
+        super().__init__(parent)
+        self.setOption(QFileDialog.DontUseNativeDialog)
+        self.setWindowTitle(language("Папка или ZIP", "Folder or ZIP"))
+        if initial:
+            path = Path(initial).expanduser()
+            self.setDirectory(str(path.parent if path.is_file() else path))
+        self.setFileMode(QFileDialog.ExistingFile)
+        self.setNameFilter("ZIP (*.[zZ][iI][pP])")
+        self.setLabelText(QFileDialog.Accept, language("Открыть", "Open"))
+        self.setLabelText(QFileDialog.Reject, language("Отмена", "Cancel"))
+        self.folder = None
+        buttons = self.findChild(QDialogButtonBox)
+        self.choose_folder = buttons.addButton(
+            language("Выбрать папку", "Select folder"), QDialogButtonBox.ActionRole
+        )
+        self.choose_folder.clicked.connect(self.accept_folder)
+
+    def accept_folder(self):
+        selected = self.selectedFiles()
+        current = self.directory().absolutePath()
+        self.folder = selected[0] if selected and Path(selected[0]).is_dir() else current
+        QDialog.accept(self)
 
 
 class NewSession(QDialog):
@@ -53,7 +83,7 @@ class NewSession(QDialog):
         self.fields = []
         for i, title in enumerate(
             [
-                t("Исходная папка", "Source folder"),
+                t("Папка или ZIP-архив", "Folder or ZIP archive"),
                 t(
                     "Папка результатов · создаётся автоматически",
                     "Output folder · created automatically",
@@ -74,7 +104,7 @@ class NewSession(QDialog):
                 options.setContentsMargins(0, 0, 0, 0)
                 label(
                     options,
-                    t("Для этой папки уже есть сессия", "This folder already has a session"),
+                    t("Для этого источника уже есть сессия", "This source already has a session"),
                     "accent",
                 )
                 self.sessions = QComboBox()
@@ -93,9 +123,14 @@ class NewSession(QDialog):
     def pick(self, i):
         t = self.lang
         field = self.fields[i]
+        if not i:
+            picker = SourcePicker(self, t, field.text())
+            if picker.exec():
+                field.setText(picker.folder or picker.selectedFiles()[0])
+            return
         value = QFileDialog.getExistingDirectory(
             self,
-            t("Исходники", "Source") if not i else t("Результаты", "Output"),
+            t("Результаты", "Output"),
             field.text(),
             options=PICKER_OPTIONS | QFileDialog.ShowDirsOnly,
         )
@@ -136,7 +171,7 @@ class NewSession(QDialog):
     def suggest(self):
         try:
             src = Path(self.fields[0].text()).expanduser()
-            source = src.resolve() if src.is_absolute() and src.is_dir() else None
+            source = src.resolve() if src.is_absolute() and (src.is_dir() or is_zip(src)) else None
             if source != self.source:
                 self.show_sessions(source)
             field = self.fields[1]
@@ -145,7 +180,7 @@ class NewSession(QDialog):
                 and src.name
                 and (not field.text() or field.text() == field.property("suggested"))
             ):
-                path = str(free_output(src, self.reserved))
+                path = str(free_output(src, self.reserved, self.parent().output_suffix))
                 field.setProperty("suggested", path)
                 field.setText(path)
         except (OSError, RuntimeError) as exc:
@@ -159,15 +194,15 @@ class NewSession(QDialog):
         t = self.lang
         if not all(f.text().strip() for f in self.fields):
             return t(
-                "Выберите исходную папку. Папку результатов можно изменить.",
-                "Choose the source folder. You can change the output folder.",
+                "Выберите папку или ZIP-архив. Папку результатов можно изменить.",
+                "Choose a folder or ZIP archive. You can change the output folder.",
             )
         paths = [Path(f.text()).expanduser() for f in self.fields]
         if not all(p.is_absolute() for p in paths):
             return t("Укажите полные пути.", "Use absolute paths.")
         src, dest = paths
-        if not src.is_dir():
-            return t("Исходная папка не найдена.", "Source folder not found.")
+        if not src.is_dir() and not is_zip(src):
+            return t("Выберите папку или ZIP-архив.", "Choose a folder or ZIP archive.")
         if src.resolve() == dest.resolve():
             return t(
                 "Папки совпадают. Выберите другую папку для результатов.",
@@ -217,7 +252,7 @@ class NewSession(QDialog):
         if not self.run.isEnabled():
             return
         try:
-            if not images(self.paths[0], EXTENSIONS):
+            if not is_zip(self.paths[0]) and not images(self.paths[0], EXTENSIONS):
                 self.hint.setText(self.lang.message("empty"))
                 return
             if self.fields[1].text() == self.fields[1].property("suggested"):

@@ -21,6 +21,17 @@ from contentsonly.reports import item_data
 
 
 class OnnxTests(unittest.TestCase):
+    def test_mask_matches_float_threshold(self):
+        import cv2
+        from contentsonly.detectors.paper import finish
+
+        prob = np.random.default_rng(42).random((384, 384), dtype=np.float32)
+        prob[10:30, 20:40] = 0.5
+        for width, height in ((317, 501), (1, 1), (1, 4), (3, 1), (1024, 800)):
+            expected = np.uint8(cv2.resize(prob, (width, height)) >= .5) * 255
+            result = finish(prob, (0, 0, 384, 384, width, height))
+            np.testing.assert_array_equal(result.mask, expected)
+
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.image = np.zeros((120, 240, 3), np.uint8)

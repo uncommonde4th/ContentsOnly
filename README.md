@@ -5,7 +5,7 @@ Offline document cropping and manual review for archival photographs.
 ## Desktop for Linux and Windows
 
 Download the matching x86-64 archive from [Releases](https://github.com/uncommonde4th/ContentsOnly/releases).
-For the Qt client (0.4.0a3), extract the entire archive to a writable folder.
+For the Qt client, extract the entire archive to a writable folder.
 Start `ContentsOnly-GUI.exe` on Windows or `./ContentsOnly-GUI` on Linux.
 Keep the `data/` folder when upgrading to preserve sessions and preferences.
 

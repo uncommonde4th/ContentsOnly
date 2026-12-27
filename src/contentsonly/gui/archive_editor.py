@@ -2,6 +2,7 @@
 
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, Qt, QThread, Signal
@@ -21,8 +22,10 @@ from PySide6.QtWidgets import (
     QGraphicsScene,
     QGraphicsView,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QSizePolicy,
+    QScrollArea,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -34,7 +37,8 @@ from contentsonly.io.safe_output import images
 from contentsonly.sessions import digest
 
 from .archive_tasks import approve
-from .archive_ui import PICKER_OPTIONS, button, label, thumbnail
+from .archive_preferences import number
+from .archive_ui import PICKER_OPTIONS, button, label, thumbnail_image
 
 
 class Filename(QLabel):
@@ -61,34 +65,59 @@ class Filename(QLabel):
             painter.drawText(self.rect(), self.flags, self.text())
 
 
+def display_image(data):
+    """Convert to the native display format outside the GUI thread."""
+    h, w = data.shape[:2]
+    raw = QImage(data.data, w, h, data.strides[0], QImage.Format_BGR888)
+    return raw.convertToFormat(QImage.Format_RGB32)
+
+
+def verified_image(path, sha):
+    return display_image(decode(path, expected_sha=sha))
+
+
 class Loader(QThread):
+    upcoming = None
+
+    def discard(self):
+        if self.upcoming:
+            self.upcoming[2].cancel()
+            self.upcoming = None
+
     def run(self):
         try:
-            if self.proposal and digest(self.path) != self.proposal[1]["sha256"]:
-                raise ValueError("Source changed")
-            data = decode(self.path)
-            h, w = data.shape[:2]
-            self.image = QImage(data.data, w, h, data.strides[0], QImage.Format_BGR888).copy()
+            upcoming, self.upcoming = self.upcoming, None
             if self.proposal:
                 item, row = self.proposal
+                sha = row["sha256"]
+                if upcoming and upcoming[:2] == (self.path, sha):
+                    image = upcoming[2].result()
+                else:
+                    image = verified_image(self.path, sha)
+                w, h = image.width(), image.height()
                 if item.output and (
                     item.output.is_symlink()
                     or not item.output.is_file()
                     or digest(item.output) != row["output_sha256"]
                 ):
                     raise ValueError("Saved output missing or modified")
-                if item.source_size != (w, h) or digest(self.path) != row["sha256"]:
+                if item.source_size != (w, h) or self.path.is_symlink() or digest(self.path) != sha:
                     raise ValueError("Source changed")
                 self.cache[self.key] = (
                     item.bounds,
                     (item.model, item.status.value, item.review_reasons),
                 )
-            elif self.key not in self.cache:
+            else:
+                data = decode(self.path)
+                h, w = data.shape[:2]
+                image = display_image(data)
+            if not self.proposal and self.key not in self.cache:
                 if not hasattr(self, "processor"):
                     self.processor = Processor()
                 result = self.processor.process(data)
                 info = result.model, result.status.value, result.review_reasons
                 self.cache[self.key] = (result.bounds or (0, 0, w, h), info)
+            self.image = image
         except Exception as exc:
             logging.getLogger(__name__).debug("Archive operation failed", exc_info=True)
             self.error = exc.with_traceback(None)
@@ -108,6 +137,8 @@ class Canvas(QGraphicsView):
         self.bounds = None
         self.mode = 0
         self.pair = None
+        self.frame_color = "#46e09c"
+        self.stroke = 1
         self.shade = True
         self.show_proposal = True
         self.setRenderHint(QPainter.SmoothPixmapTransform)
@@ -186,7 +217,9 @@ class Canvas(QGraphicsView):
             x, y, right, bottom = self.proposal
             painter.setPen(QPen(QColor("#25caff"), 0, Qt.DashLine))
             painter.drawRect(QRectF(x, y, right - x, bottom - y))
-        painter.setPen(QPen(QColor("#46e09c"), 0))
+        pen = QPen(QColor(self.frame_color), self.stroke)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
         painter.drawRect(QRectF(l, t, r - l, b - t))
         radius = 5 / self.transform().m11()
         for x in (l, (l + r) / 2, r):
@@ -276,6 +309,7 @@ class Canvas(QGraphicsView):
 
 
 class Editor(QWidget):
+    thumbnail_ready = Signal(int, int, QImage)
     confirmed = Signal()
     bulk_requested = Signal(object)
     reopen_requested = Signal(str)
@@ -286,10 +320,17 @@ class Editor(QWidget):
         self.lang = t = language
         self.home = home
         self.saved_items = {}
+        self.source_name = ""
         self.queue = {}
         self.files = []
         self.index = 0
         self.reviewing = False
+        self.preview_pool = ThreadPoolExecutor(max_workers=1)
+        self.thumb_pool = ThreadPoolExecutor(max_workers=1)
+        self.thumb_jobs = []
+        self.generation = 0
+        self.thumbnail_ready.connect(self.show_thumbnail)
+        self.cache = None
         self.loader = Loader(self)
         self.loader.cache = {}
         self.loader.finished.connect(self.loaded)
@@ -326,6 +367,10 @@ class Editor(QWidget):
         control(navigation, "‹", "‹", "Left", lambda: self.open_index(self.index - 1), "link")
         self.counter = label(navigation)
         self.counter.setAlignment(Qt.AlignCenter)
+        t.bind(self.counter, "Ctrl+G · Перейти по номеру   F8 · Следующий на проверку",
+               "Ctrl+G · Go to number   F8 · Next pending", True)
+        QShortcut("Ctrl+G", self, activated=self.jump, context=Qt.WidgetWithChildrenShortcut)
+        QShortcut("F8", self, activated=self.next_pending, context=Qt.WidgetWithChildrenShortcut)
         control(navigation, "›", "›", "Right", lambda: self.open_index(self.index + 1), "link")
         card = QWidget()
         card.setObjectName("card")
@@ -361,6 +406,7 @@ class Editor(QWidget):
         toggle = QShortcut(
             "X", self, activated=self.toggle_compare, context=Qt.WidgetWithChildrenShortcut
         )
+        self.compare_shortcut = toggle
         toggle.setAutoRepeat(False)
         toolbar.addStretch()
         control(toolbar, "−", "−", "-", lambda: self.canvas.zoom(1 / 1.2), "link")
@@ -380,8 +426,12 @@ class Editor(QWidget):
             strip.addWidget(item)
         panel = QWidget()
         panel.setObjectName("card")
-        panel.setFixedWidth(290)
-        layout.addWidget(panel)
+        scroll = QScrollArea()
+        scroll.setFixedWidth(294)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setWidget(panel)
+        layout.addWidget(scroll)
         side = QVBoxLayout(panel)
         side.setContentsMargins(20, 18, 20, 18)
         side.setSpacing(9)
@@ -404,9 +454,7 @@ class Editor(QWidget):
         control(edits, "↶", "↶", "Ctrl+Z", self.undo)
         control(edits, "↷", "↷", "Ctrl+Shift+Z", self.redo)
         control(edits, "Сбросить  R", "Reset  R", "R", self.reset)
-        self.mode_hint = t.bind(
-            label(side, "", "muted"), "X   Рамка ↔ Сравнить", "X   Frame ↔ Compare"
-        )
+        self.mode_hint = label(side, "", "muted")
         self.notice = label(side, "", "muted")
         self.save = control(side, "", "", "Return", self.confirm, "primary")
         control(side, "Весь кадр   F", "Full frame   F", "F", self.full)
@@ -416,6 +464,37 @@ class Editor(QWidget):
             button(side, "", self.reopen, "primary"), "Исправить рамку", "Edit frame"
         )
         control(side, "К сессиям   Esc", "Sessions   Esc", "Escape", home, "link")
+
+    def apply_preferences(self):
+        from PySide6.QtGui import QKeySequence
+        key = self.settings.value("compare_key", "X")
+        if key not in ("X", "V", "F6", "F7"):
+            key = "X"
+        self.compare_shortcut.setKey(QKeySequence(key))
+        self.mode_hint.setText(key + self.lang("   Рамка ↔ Сравнить", "   Frame ↔ Compare"))
+        for index, primary in [(0, "E"), (3, "C")]:
+            self.modes[index].setToolTip(primary + "  ·  " + self.mode_hint.text())
+        colors = ["#46e09c", "#ffcc33", "#ff5252", "#29bcff"]
+        self.canvas.frame_color = colors[number(self.settings, "color", 0, 0, 3)]
+        self.canvas.stroke = number(self.settings, "stroke", 1, 1, 6)
+        self.canvas.viewport().update()
+
+    def jump(self):
+        if self.files and not self.busy:
+            number, accepted = QInputDialog.getInt(
+                self, self.lang("Перейти", "Go to"), self.lang("Номер снимка", "Image number"),
+                self.index + 1, 1, len(self.files)
+            )
+            if accepted:
+                self.open_index(number - 1)
+
+    def next_pending(self):
+        if self.busy or not self.queue:
+            return
+        if self.reviewing:
+            self.open_index((self.index + 1) % len(self.files))
+        else:
+            self.review()
 
     def toggle_compare(self):
         if not self.busy and self.canvas.bounds and not self.canvas.drag:
@@ -444,10 +523,13 @@ class Editor(QWidget):
         t = self.lang
         self.reopen_btn.setEnabled(not self.busy and bool(self.info))
         self.bulk.setEnabled(not self.busy and bool(self.info))
+        saved_title = t("РЕЗУЛЬТАТ", "RESULT")
+        if self.saved_items and self.files and self.saved_items[self.files[self.index]][1]["decision"]:
+            saved_title = t("ПОДТВЕРЖДЕНО", "CONFIRMED")
         self.kicker.setText(
             t("РУЧНАЯ ПРОВЕРКА", "MANUAL REVIEW")
             if self.reviewing
-            else (t("ПОДТВЕРЖДЕНО", "CONFIRMED") if self.saved_items else t("ПРОСМОТР", "PREVIEW"))
+            else (saved_title if self.saved_items else t("ПРОСМОТР", "PREVIEW"))
         )
         self.notice.setText(
             t("Enter сохраняет результат", "Enter saves the result")
@@ -531,6 +613,7 @@ class Editor(QWidget):
 
     def defer(self):
         if not self.busy and self.reviewing and len(self.files) > 1:
+            self.settings.setValue(self.prefix + "deferred/" + self.queue[self.files[self.index]][1]["id"], True)
             self.files.append(self.files.pop(self.index))
             self.open_index(self.index if self.index < len(self.files) - 1 else 0)
 
@@ -547,24 +630,23 @@ class Editor(QWidget):
         self.reviewing = False
         self.cache = self.info = self.error = None
         self.past, self.future = [], []
-        self.canvas.bounds = self.canvas.drag = None
-        self.canvas.scene().clear()
-        self.canvas.original = self.canvas.pair = None
+        self.release_images()
         self.loader.proposal = None
 
     def set_queue(self, path, session_id, items, rows):
+        self.loader.discard()
         self.pending = []
         self.session_path = path
         self.session_id = session_id
         self.prefix = f"review/{session_id}/"
         self.queue = {item.source: (item, rows[item.source.name]) for item in items}
 
-    def view_saved(self, items):
+    def view_saved(self, items, index=0):
         self.saved_items = items
         self.reviewing = False
-        self.canvas.mode = 3
+        self.canvas.mode = number(self.settings, "mode", 3, 0, 3)
         self.files = list(items)
-        self.open_index(0)
+        self.open_index(index)
 
     def reopen(self):
         if self.saved_items and not self.busy:
@@ -573,8 +655,10 @@ class Editor(QWidget):
     def review(self):
         self.saved_items = {}
         self.reviewing = True
-        self.canvas.mode = 3
-        self.files = self.pending or list(self.queue)
+        self.canvas.mode = number(self.settings, "mode", 3, 0, 3)
+        self.files = self.pending or sorted(
+            self.queue, key=lambda p: self.settings.contains(self.prefix + "deferred/" + self.queue[p][1]["id"])
+        )
         current = self.settings.value(self.prefix + "current")
         pos = next(
             (i for i, file in enumerate(self.files) if self.queue[file][1]["id"] == current), 0
@@ -646,10 +730,11 @@ class Editor(QWidget):
             self.lang.warn(self, exc)
             return
         self.settings.remove(self.draft_key())
+        self.settings.remove(self.prefix + "deferred/" + row["id"])
         del self.queue[path]
         self.files.pop(self.index)
         self.confirmed.emit()
-        if self.files:
+        if self.files and not self.settings.value("back", False, type=bool):
             self.open_index(min(self.index, len(self.files) - 1))
         else:
             self.home()
@@ -677,6 +762,54 @@ class Editor(QWidget):
         self.files = files
         self.open_index(0)
 
+    def release_images(self):
+        self.cancel_thumbnails()
+        self.loader.discard()
+        self.clear_canvas()
+
+    def clear_canvas(self):
+        self.canvas.bounds = self.canvas.drag = None
+        self.canvas.scene().clear()
+        self.canvas.original = self.canvas.pair = None
+
+    def cancel_thumbnails(self):
+        self.generation += 1
+        for job in self.thumb_jobs:
+            job.cancel()
+        self.thumb_jobs.clear()
+
+    def stop_previews(self):
+        self.cancel_thumbnails()
+        self.loader.discard()
+        self.preview_pool.shutdown(wait=True, cancel_futures=True)
+        self.thumb_pool.shutdown(wait=True, cancel_futures=True)
+
+    def read_thumbnail(self, generation, slot, path):
+        try:
+            image = thumbnail_image(str(path), 84, 56, path.stat().st_mtime_ns)
+        except OSError:
+            return
+        self.thumbnail_ready.emit(generation, slot, image)
+
+    def show_thumbnail(self, generation, slot, image):
+        if generation == self.generation:
+            self.thumbs[slot].setIcon(QIcon(QPixmap.fromImage(image)))
+
+    def prepare_next(self):
+        if not self.reviewing or len(self.files) < 2:
+            return
+        # Confirming the last entry moves back to the previous remaining file.
+        following = self.index + 1 if self.index + 1 < len(self.files) else self.index - 1
+        path = self.files[following]
+        item, row = self.queue[path]
+        if not item.source_size or not row["sha256"]:
+            return
+        w, h = item.source_size
+        if w * h * 4 <= 64 * 1024**2:
+            sha = row["sha256"]
+            future = self.preview_pool.submit(verified_image, path, sha)
+            self.loader.upcoming = path, sha, future
+
     def open_index(self, index):
         if self.busy or not 0 <= index < len(self.files):
             return
@@ -693,30 +826,32 @@ class Editor(QWidget):
         self.save.setEnabled(False)
         self.index = index
         path = self.files[index]
+        title = self.source_name if self.reviewing or self.saved_items else ""
+        title = title or path.parent.name
         self.name.setText(
-            self.name.fontMetrics().elidedText(path.parent.name, Qt.ElideRight, self.name.width())
+            self.name.fontMetrics().elidedText(title, Qt.ElideRight, self.name.width())
         )
-        self.name.setToolTip(path.parent.name)
+        self.name.setToolTip(title)
         self.counter.setText(f"{index + 1} / {len(self.files)}")
         self.filename.setText(path.name)
         self.filename.setToolTip(path.name)
-        self.canvas.bounds = None
-        self.canvas.drag = None
-        self.canvas.scene().clear()
-        self.canvas.original = None
-        self.canvas.pair = None
+        self.clear_canvas()
+        self.cancel_thumbnails()
         self.size.clear()
         self.status.clear()
         self.translate()
-        for btn, n in zip(
-            self.thumbs,
+        for (slot, btn), n in zip(
+            enumerate(self.thumbs),
             range(max(0, min(index - 3, len(self.files) - 7)), len(self.files) + 7),
         ):
             btn.setVisible(n < len(self.files))
             if n >= len(self.files):
                 continue
             btn.index = n
-            btn.setIcon(QIcon(thumbnail(self.files[n], 84, 56)))
+            btn.setIcon(QIcon())
+            self.thumb_jobs.append(self.thumb_pool.submit(
+                self.read_thumbnail, self.generation, slot, self.files[n]
+            ))
             btn.setToolTip(self.files[n].name)
             btn.setText(self.files[n].stem.split("_")[-1][-6:])
             btn.setStyleSheet(
@@ -729,6 +864,8 @@ class Editor(QWidget):
             self.error = exc
             self.translate()
             return
+        if self.reviewing or self.saved_items:
+            self.settings.setValue(self.prefix + "last_viewed", path.name)
         if self.reviewing:
             self.settings.setValue(self.prefix + "current", self.queue[path][1]["id"])
         self.loader.proposal = self.queue[path] if self.reviewing else self.saved_items.get(path)
@@ -738,6 +875,8 @@ class Editor(QWidget):
             stat.st_size,
             stat.st_mtime_ns,
         )
+        if self.loader.upcoming and self.loader.upcoming[0] != path:
+            self.loader.discard()
         self.loader.path = path
         self.loader.error = None
         self.busy = True
@@ -756,6 +895,8 @@ class Editor(QWidget):
         self.canvas.load(self.loader.image, self.restored(bounds))
         self.loader.image = None
         self.info = info
+        if self.isVisible():
+            self.prepare_next()
         self.translate()
 
     def remember(self):

@@ -38,6 +38,10 @@ class Worker(QThread):
 
     def run(self):
         try:
+            if self.session_id is None:
+                # Storage maintenance must own and close its connection before unlinking.
+                self.operation(self.advance)
+                return
             with Session(self.path) as session:
                 if session.id != self.session_id:
                     raise ValueError("replaced")

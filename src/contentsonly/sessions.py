@@ -16,7 +16,7 @@ from .api import Processor
 from .config import ProcessorConfig
 from .exceptions import ConfigurationError, ModelError, OutputConflict, ReadError
 from .io.files import EXTENSIONS, decode, process_entry, process_paths
-from .io.safe_output import encoding_params, images, publish, save_result
+from .io.safe_output import encoding_params, images, is_jpeg, publish, save_result
 from .reports import item_data, utc_now
 from .results import BatchReport, Diagnostic, FileAction, FileRecord, Status
 
@@ -346,19 +346,35 @@ class Session:
             self._db.execute("DELETE FROM approvals WHERE id=?", (row["id"],))
         return proposal
 
-    def reopen(self, file_id: str, expected_sha: str) -> FileRecord:
-        """Return a verified manual result to review, retaining a private backup."""
+    def reopen(self, file_id: str, expected_sha: str | None) -> FileRecord:
+        """Return a result to review. Pass None only for a skipped input without output."""
         self._check_roots()
         row = self._db.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
-        if (not row or not row["decision"] or not row["proposal"] or row["intent"]
-                or not expected_sha or expected_sha != row["output_sha"]):
+        if (not row or row["intent"] or row["issue"] or expected_sha != row["output_sha"]):
             raise OutputConflict("Decision changed")
         record = self._reconcile(row)
-        if not record or not record.output or record.output.stat().st_nlink != 1:
+        if not record or not record.source_size or record.action not in (
+            FileAction.SAVED, FileAction.SKIPPED
+        ):
             raise OutputConflict("Decision changed")
+        if record.output and (not expected_sha or record.output.stat().st_nlink != 1):
+            raise OutputConflict("Decision changed")
+        if not row["proposal"]:
+            if row["decision"]:
+                raise OutputConflict("Decision changed")
+            bounds = record.bounds or (0, 0, *record.source_size)
+            _validate(record.source_size, bounds)
+            proposal = replace(record, action=FileAction.WITHHELD, output=None,
+                               status=Status.NEEDS_REVIEW, bounds=bounds)
+            with self._db:
+                self._db.execute("UPDATE files SET proposal=? WHERE id=?",
+                                 (json.dumps(item_data(proposal)), file_id))
+            row = self._row(row["name"])
         proposal = _restore(json.loads(row["proposal"]), *self._paths(row["name"]))
-        if proposal.status != Status.NEEDS_REVIEW:
+        if proposal.status != Status.NEEDS_REVIEW or proposal.action != FileAction.WITHHELD:
             raise ConfigurationError("Invalid proposal")
+        if not record.output:
+            return self._restore_review(row)
         folder = Path(tempfile.mkdtemp(prefix=".contentsonly-", dir=self.destination))
         with self._db:
             self._db.execute("UPDATE files SET intent=? WHERE id=?",
@@ -453,7 +469,7 @@ class Session:
                     recipes=self._recipes, files=files)
 
     def confirm(self, file_id: str, bounds: tuple[int, int, int, int] | None = None) -> FileRecord:
-        """Approve an explicit rectangle or keep the original bytes when bounds is None."""
+        """Approve a crop or the full frame, applying session quality to JPEG outputs."""
         self._check_roots()
         row = self._db.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
         if row is None:
@@ -479,7 +495,7 @@ class Session:
         encoded = None
         if self._review_cache is not None:
             encoded = self._review_cache.take((self.id, file_id, row["sha"]), bounds)
-        if full:
+        if full and not is_jpeg(target):
             publish(target, {source}, False, lambda tmp: shutil.copyfile(source, tmp), before_publish=prepare)
         elif encoded is not None:
             publish(target, {source}, False, lambda tmp: tmp.write_bytes(encoded), before_publish=prepare)
@@ -492,8 +508,8 @@ class Session:
         return saved
 
     def export_zip(self, target: str | Path, *, include_originals: bool = False,
-                   progress=None) -> None:
-        """Publish a complete session snapshot without accepting pending crops."""
+                   progress=None, file_ids: set[str] | None = None) -> None:
+        """Publish a session snapshot or selected file IDs without accepting pending crops."""
         from zipfile import ZipFile
 
         self._check_roots()
@@ -501,6 +517,10 @@ class Session:
         if target.suffix.lower() != ".zip" or target.exists() or target.is_symlink():
             raise OutputConflict("Choose a new ZIP file")
         rows = list(self._db.execute("SELECT * FROM files ORDER BY name"))
+        if file_ids is not None:
+            rows = [row for row in rows if row["id"] in file_ids]
+            if len(rows) != len(file_ids):
+                raise ConfigurationError("Unknown session file")
         if not rows:
             raise ReadError("Empty session")
 

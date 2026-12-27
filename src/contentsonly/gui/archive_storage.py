@@ -9,6 +9,8 @@ from PySide6.QtCore import QSettings, QStandardPaths
 
 from contentsonly import OutputConflict, Session
 
+from .archive_zip import remove_snapshot
+
 
 def desktop_settings() -> QSettings:
     """Keep portable preferences and review drafts next to the executable."""
@@ -51,7 +53,7 @@ def managed(path: Path) -> bool:
     return path.parent == session_directory() and bool(re.fullmatch(r"[a-f0-9]{32}\.db", path.name))
 
 
-def delete_session(path: Path, identity: list[str]) -> str:
+def delete_session(path: Path, identity: list[str], *, progress=None) -> str:
     """Delete only the selected, verified GUI session. Never follow a history redirect."""
     if not managed(path) or path.resolve() != path or path.is_symlink():
         raise OutputConflict("Session directory redirected")
@@ -74,5 +76,7 @@ def delete_session(path: Path, identity: list[str]) -> str:
         raise OutputConflict("replaced")
     if any(Path(str(path) + suffix).exists() for suffix in ("-journal", "-wal", "-shm")):
         raise OutputConflict("Session in use")
+    if session.source == path.with_suffix(".input"):
+        remove_snapshot(session.source, progress)
     path.unlink()
     return identity[0]

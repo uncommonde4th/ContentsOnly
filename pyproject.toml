@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "contentsonly"
-version = "0.4.0a3"
+version = "0.4.0a4"
 description = "Local document detection and conservative cropping for archival photographs"
 readme = "docs/python-api.md"
 requires-python = ">=3.14,<3.15"

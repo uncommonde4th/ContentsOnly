@@ -102,6 +102,14 @@ MESSAGES = {
         "Processing stopped. Reopen the session to resume.",
     ),
     "replaced": ("Сессия изменилась. Откройте её заново.", "Session changed. Reopen it."),
+    "Snapshot changed": (
+        "В распакованной папке есть новые или изменённые файлы. Удаление отменено.",
+        "The extracted folder contains new or changed files. Deletion cancelled.",
+    ),
+    "Invalid ZIP": ("ZIP повреждён или формат сжатия не поддерживается.", "Damaged ZIP or unsupported compression."),
+    "Unsafe ZIP": ("ZIP содержит небезопасные или зашифрованные файлы.", "Unsafe or encrypted ZIP entries."),
+    "Empty ZIP": ("В ZIP нет поддерживаемых снимков.", "No supported images in ZIP."),
+    "ZIP limit": ("Превышен лимит ZIP или мало места на диске.", "ZIP exceeds limits or available disk space."),
     "empty": ("В папке нет поддерживаемых снимков.", "No supported images in this folder."),
     "frame_edge": ("Проверьте края разворота", "Check the page edges"),
     "possible_text_outside": ("За рамкой возможны штрихи", "Possible strokes outside the frame"),
@@ -191,16 +199,16 @@ def thumbnail(path, width, height):
         changed = Path(path).stat().st_mtime_ns
     except OSError:
         return QPixmap()
-    return _thumbnail(str(path), width, height, changed)
+    return QPixmap.fromImage(thumbnail_image(str(path), width, height, changed))
 
 
 @lru_cache(maxsize=48)
-def _thumbnail(path, width, height, changed):
+def thumbnail_image(path, width, height, changed):
     reader = QImageReader(path)
     reader.setAutoTransform(True)
     if reader.size().isValid():
         reader.setScaledSize(reader.size().scaled(width, height, Qt.KeepAspectRatio))
-    return QPixmap.fromImage(reader.read())
+    return reader.read()
 
 
 def label(layout, value="", style=""):

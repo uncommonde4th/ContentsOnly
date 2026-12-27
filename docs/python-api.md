@@ -95,6 +95,16 @@ with Session("work.db") as work:
         print(ids[item.source.name], item.bounds, item.review_reasons)
 ```
 
-After inspection, call `work.confirm(file_id, bounds)` inside the context with the approved half-open rectangle, or `work.confirm(file_id)` to copy the original bytes. Confirmation is final. The database retains the proposal and decision. The callback receives all reconciled records, including previously saved results. Exit the context to release the lock.
+After inspection, call `work.confirm(file_id, bounds)` inside the context with the approved half-open rectangle, or `work.confirm(file_id)` to save the full frame. JPEG outputs use the session JPEG quality even for full frames. Other full-frame formats are copied byte for byte. The database retains the proposal and decision. The callback receives all reconciled records, including previously saved results. Exit the context to release the lock.
+
+Use `work.reopen(file_id, expected_sha)` to return a saved manual or
+automatic crop to review. Pass the previously recorded `output_sha256`
+from `work.info()["files"]`. A verified result moves into a private
+backup folder. Pass `None` only for a skipped input without an output.
+
+`work.export_zip("selection.zip", file_ids={file_id})` exports a nonempty
+set of session IDs. Omit `file_ids` for the whole session. Explicitly set
+`include_originals=True` to include unreviewed originals. Existing ZIP
+files are never replaced.
 
 Plain `Processor()` reads no TOML and creates no database. Use `Processor.from_config(Profiles().resolve("book"))` to opt in. `Calibration.capture(config)` extracts the active classical detector statistics. `Profiles().save("book", settings)` creates a named profile without changing existing entries. See [CLI configuration](cli.md#local-sessions-and-profiles).

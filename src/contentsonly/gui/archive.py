@@ -30,7 +30,11 @@ from PySide6.QtWidgets import (
 from contentsonly import Processor, ProcessorConfig, Profiles, Session, Status
 from contentsonly.sessions import ReviewCache
 
+from . import archive_zip
 from .archive_dialog import NewSession
+from .archive_gallery import Gallery
+from .archive_queue import BatchQueue
+from .archive_preferences import Preferences, number, valid_suffix
 from .archive_editor import Editor
 from .archive_storage import delete_session, desktop_settings, managed, new_session_path
 from .archive_tasks import SessionProgress, Worker, approve
@@ -49,6 +53,7 @@ class Batch(QThread):
         self.config = config
         self.path = path
         self.folders = folders
+        self.origin = folders[0] if folders else None
         self.error = None
         self.report = None
         self.quick = False
@@ -58,20 +63,28 @@ class Batch(QThread):
         self.report = work.snapshot()
         self.session_id = work.id
         self.rows = {row["name"]: row for row in work.info()["files"]}
-        self.last = work.last_confirmation()
 
     def advance(self, current, total, path):
         self.progress.emit(current, total, Path(path).name)
         if self.isInterruptionRequested():
             raise InterruptedError("stopped")
 
+    def open_session(self):
+        if not self.folders:
+            return Session(self.path)
+        source, output = self.folders
+        if not archive_zip.is_zip(source):
+            return Session.create(self.path, source, output, self.config)
+        root = archive_zip.extract(self.path, source, self.advance, self.isInterruptionRequested)
+        try:
+            return Session.create(self.path, root, output, self.config)
+        except Exception:
+            archive_zip.remove_snapshot(root)
+            raise
+
     def run(self):
         try:
-            with (
-                Session.create(self.path, *self.folders, self.config)
-                if self.folders
-                else Session(self.path)
-            ) as work:
+            with self.open_session() as work:
                 if self.expected and self.expected != (
                     work.id,
                     work.source,
@@ -85,6 +98,7 @@ class Batch(QThread):
                     .strftime("%Y-%m-%d %H:%M:%S")
                 )
                 self.source = work.source
+                self.origin = self.origin.resolve() if self.origin else self.source
                 self.output = work.destination
                 self.config = work.config
                 if not self.quick:
@@ -101,9 +115,13 @@ class Archive(QWidget):
     def __init__(self, settings=None, config=None):
         super().__init__()
         self.settings = settings or desktop_settings()
-        self.defaults_config = config or ProcessorConfig()
+        folder = self.settings.value("model_dir", "")
+        self.defaults_config = config or ProcessorConfig(
+            model_dir=folder if isinstance(folder, str) and Path(folder).is_absolute() else None
+        )
         self.lang = t = Language(self.settings.value("language") == "en")
-        self.dark = self.settings.value("theme") == "dark"
+        self.dark = self.dark_mode()
+        QApplication.styleHints().colorSchemeChanged.connect(self.follow_system)
         try:
             self.history = json.loads(self.settings.value("recent", "[]"))
             self.history = [
@@ -116,7 +134,12 @@ class Archive(QWidget):
             self.history = []
         self.batch = None
         self.setWindowTitle("ContentsOnly · Archive")
-        self.resize(1360, 840)
+        self.resize(QSize(1360, 840).boundedTo(self.screen().availableGeometry().size()))
+        if self.settings.contains("geometry"):
+            from PySide6.QtCore import QByteArray
+            geometry = self.settings.value("geometry")
+            if isinstance(geometry, QByteArray):
+                self.restoreGeometry(geometry)
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -140,7 +163,8 @@ class Archive(QWidget):
         self.writer = None
         self.editor.bulk_requested.connect(self.save_queue)
         self.editor.reopen_requested.connect(self.reopen)
-        self.editor.confirmed.connect(self.update_queue)
+        self.summary_pending = False
+        self.editor.confirmed.connect(self.confirmed)
         self.editor.loader.finished.connect(self.ready)
 
         def tool(icon, fn, ru, en):
@@ -153,6 +177,7 @@ class Archive(QWidget):
             "▦", self.editor.choose, "Просмотр папки без записи", "Read-only folder preview"
         )
         tools.addStretch()
+        self.prefs = tool("⚙", self.preferences, "Настройки", "Settings")
         self.toggle = tool("", self.theme, "Сменить тему", "Switch theme")
         self.locale = tool("", self.switch, "Переключить язык", "Switch language")
         body = QVBoxLayout(home)
@@ -163,6 +188,8 @@ class Archive(QWidget):
         header = QHBoxLayout(self.options)
         t.bind(label(header, "", "title"), "Мои сессии", "My sessions")
         header.addStretch()
+        self.queue_btn = button(header, "", self.open_batches)
+        self.batches = BatchQueue(self, Batch)
         t.bind(button(header, "", self.editor.choose), "Просмотр папки", "Browse folder")
         t.bind(button(header, "", self.create, "primary"), "+  Новая обработка", "+  New batch")
         card = QWidget()
@@ -200,6 +227,7 @@ class Archive(QWidget):
         self.stop.hide()
         actions = QHBoxLayout()
         info.addLayout(actions)
+        self.gallery_btn = t.bind(button(actions, "", self.gallery), "Галерея", "Gallery")
         self.review = button(actions, "", self.show_review, "primary")
         self.zip_btn = t.bind(
             button(actions, "", self.create_zip), "Создать архив .zip", "Create .zip archive"
@@ -212,11 +240,6 @@ class Archive(QWidget):
         self.saved_btn = t.bind(
             button(secondary, "", self.show_saved, "link"), "Подтверждённые", "Confirmed"
         )
-        self.undo_btn = t.bind(
-            button(secondary, "", self.undo_last, "link"),
-            "Отменить последнее",
-            "Undo last confirmation",
-        )
         t.bind(
             button(secondary, "", self.refresh, "link"),
             "Сверить и продолжить",
@@ -226,6 +249,7 @@ class Archive(QWidget):
         self.review.hide()
         self.zip_btn.hide()
         self.tools.hide()
+        self.gallery_btn.hide()
         self.folder_info.hide()
         self.resume_btn = button(info, "", self.latest, "primary")
         info.setAlignment(self.resume_btn, Qt.AlignLeft)
@@ -284,9 +308,11 @@ class Archive(QWidget):
         self.quality.setButtonSymbols(QSpinBox.NoButtons)
         self.quality.setSuffix(" %")
         self.quality.setValue(
-            config.jpeg_quality if config else self.settings.value("quality", 95, type=int)
+            config.jpeg_quality if config else number(self.settings, "quality", 95, 1, 100)
         )
         self.quality.valueChanged.connect(lambda n: self.settings.setValue("quality", n))
+        self.quality.valueChanged.connect(self.quality_hint)
+        self.quality_hint()
         for ru, en, w in [
             ("Детектор", "Detector", self.model),
             ("Качество JPEG", "JPEG quality", self.quality),
@@ -316,6 +342,53 @@ class Archive(QWidget):
             QToolTip.hideText()
         return super().eventFilter(obj, event)
 
+    @property
+    def output_suffix(self):
+        value = self.settings.value("suffix", "_cropped")
+        return value if isinstance(value, str) and valid_suffix(value) else "_cropped"
+
+    def dark_mode(self):
+        theme = self.settings.value("theme")
+        if theme == "system":
+            return QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+        return theme == "dark"
+
+    def follow_system(self):
+        if self.settings.value("theme") == "system":
+            self.dark = self.dark_mode()
+            self.apply_theme()
+
+    def quality_hint(self):
+        self.quality.setSuffix(" %  ⚠" if self.quality.value() < 60 else " %")
+        self.quality.setToolTip(self.lang(
+            "Низкое качество JPEG может сделать мелкий текст нечитаемым.",
+            "Low JPEG quality can make small text difficult to read."
+        ) if self.quality.value() < 60 else "")
+
+    def preferences(self):
+        if self.running() or self.editor.busy:
+            return
+        dialog = Preferences(self)
+        try:
+            if not dialog.exec():
+                return
+            self.defaults_config = replace(self.defaults_config, model_dir=dialog.folder.text() or None,
+                                           pose_dir=None)
+            self.model.blockSignals(True)
+            self.model.clear()
+            for i in range(dialog.model.count()):
+                self.model.addItem(dialog.model.itemText(i), dialog.model.itemData(i))
+            self.model.setCurrentIndex(dialog.model.currentIndex())
+            self.model.blockSignals(False)
+            self.quality.setValue(dialog.quality.value())
+            if self.lang.en != bool(dialog.language.currentIndex()):
+                self.lang.switch()
+            self.dark = self.dark_mode()
+            self.apply_theme()
+            self.translate()
+        finally:
+            dialog.deleteLater()
+
     def switch(self):
         self.lang.switch()
         self.settings.setValue("language", "en" if self.lang.en else "ru")
@@ -325,6 +398,9 @@ class Archive(QWidget):
         t = self.lang
         self.locale.setText(t("RU", "EN"))
         self.model.setItemText(0, t("Автовыбор", "Automatic"))
+        self.batches.translate()
+        self.editor.apply_preferences()
+        self.quality_hint()
         self.editor.translate()
         self.refresh_history()
         if self.writer:
@@ -364,12 +440,15 @@ class Archive(QWidget):
                 )
             )
             self.resume_btn.setText(
-                t("→   Выбрать папку для обработки", "→   Select a folder to process")
+                t("→   Выбрать папку или ZIP", "→   Select a folder or ZIP")
             )
 
     def latest(self):
         if self.history:
-            self.resume(self.history[0]["path"])
+            for row in self.history:
+                if not self.batches.active or row["path"] != str(self.batches.active.path):
+                    self.resume(row["path"])
+                    break
         else:
             self.create()
 
@@ -391,6 +470,8 @@ class Archive(QWidget):
         row = self.history[i]
         path = Path(row["path"])
         t = self.lang
+        if self.batches.active and path == self.batches.active.path:
+            return
         if managed(path):
             if not approve(
                 self,
@@ -405,7 +486,21 @@ class Archive(QWidget):
             ):
                 return
             try:
-                session_id = delete_session(path, row.get("identity"))
+                identity = row.get("identity")
+                if path.with_suffix(".input").is_dir():
+                    def remove_copies(progress):
+                        delete_session(path, identity, progress=progress)
+
+                    title = t("Проверка распакованных файлов", "Checking extracted files")
+                    error = SessionProgress(self, title, path, None, remove_copies).run()
+                    if isinstance(error, InterruptedError):
+                        return
+                    if error:
+                        t.warn(self, error)
+                        return
+                    session_id = identity[0]
+                else:
+                    session_id = delete_session(path, identity)
             except (OSError, ValueError) as exc:
                 t.warn(self, exc)
                 return
@@ -413,11 +508,12 @@ class Archive(QWidget):
         identity = row.get("identity")
         if isinstance(identity, list) and len(identity) == 3:
             self.editor.forget_session(identity[0])
-        self.history.pop(i)
+        self.history.remove(row)
         if self.batch and self.batch.path == path:
             self.batch = None
             self.review.hide()
             self.tools.hide()
+            self.gallery_btn.hide()
             self.zip_btn.hide()
             self.folder_info.hide()
             self.details.hide()
@@ -448,6 +544,8 @@ class Archive(QWidget):
             )
             if row.get("image"):
                 item.setIcon(QIcon(thumbnail(row["image"], 84, 56)))
+            if self.batches.active and row["path"] == str(self.batches.active.path):
+                item.setFlags(Qt.NoItemFlags)
             self.list.addItem(item)
         if self.history:
             self.list.setCurrentRow(max(0, min(index, len(self.history) - 1)))
@@ -456,12 +554,13 @@ class Archive(QWidget):
         self.forget.setVisible(bool(self.history))
 
     def started(self):
-        self.heading.setText(self.batch.source.name)
+        self.kicker.setText(self.lang("ОБРАБОТКА", "PROCESSING"))
+        self.heading.setText(self.batch.origin.name)
         self.remember(initial=True)
 
-    def remember(self, initial=False):
-        batch = self.batch
-        row = {"path": str(batch.path), "source": str(batch.source), "stats": ""}
+    def remember(self, initial=False, background=None):
+        batch = background or self.batch
+        row = {"path": str(batch.path), "source": str(batch.origin), "stats": ""}
         previous = next((x for x in self.history if x["path"] == row["path"]), None)
         if previous:
             row = previous.copy()
@@ -481,6 +580,7 @@ class Archive(QWidget):
 
     def enable(self, enabled):
         for w in (
+            self.prefs,
             self.tools,
             self.options,
             self.open_recent,
@@ -491,11 +591,22 @@ class Archive(QWidget):
             self.resume_btn,
         ):
             w.setEnabled(enabled)
+        self.gallery_btn.setEnabled(enabled)
         self.review.setEnabled(enabled)
         self.zip_btn.setEnabled(enabled and self.can_export())
 
+    def confirmed(self):
+        # The decision is durable. Refresh the full report only when it becomes visible.
+        self.summary_pending = True
+        self.review.setText(self.lang("Продолжить проверку", "Continue review"))
+
     def home(self):
         self.pages.setCurrentIndex(0)
+        self.editor.cancel_thumbnails()
+        self.editor.loader.discard()
+        if self.summary_pending:
+            self.update_queue()
+            self.auto_export()
         self.ready()
 
     def ready(self):
@@ -503,6 +614,11 @@ class Archive(QWidget):
 
     def running(self):
         return self.writer is not None or (self.batch is not None and self.batch.isRunning())
+
+    def open_batches(self):
+        self.batches.show()
+        self.batches.raise_()
+        self.batches.activateWindow()
 
     def create(self):
         dialog = NewSession(self, self.lang)
@@ -518,6 +634,9 @@ class Archive(QWidget):
             self.start(path, dialog.paths)
 
     def resume(self, path):
+        if self.batches.active and Path(path) == self.batches.active.path:
+            self.open_batches()
+            return
         t = self.lang
         try:
             with Session(path) as work:
@@ -560,9 +679,21 @@ class Archive(QWidget):
         b = self.batch
         self.start(b.path, expected=(b.session_id, b.source, b.output))
 
+    def batch_config(self):
+        model = self.model.currentData()
+        return replace(
+            self.defaults_config,
+            model=model,
+            jpeg_quality=self.quality.value(),
+            strict=self.defaults_config.strict and model != "auto",
+            device="cpu" if model == "heuristics" else self.defaults_config.device,
+        )
+
     def start(self, path, folders=None, expected=None, quick=False):
         if self.running() or self.editor.busy:
             return
+        self.summary_pending = False
+        self.editor.release_images()
         self.editor.cache = None
         self.editor.queue.clear()
         self.editor.pending = []
@@ -570,12 +701,15 @@ class Archive(QWidget):
         self.review.hide()
         self.zip_btn.hide()
         self.tools.hide()
+        self.gallery_btn.hide()
         self.folder_info.hide()
         self.resume_btn.hide()
         self.details.hide()
         self.stop.show()
         self.stop.setEnabled(True)
         source = folders[0] if folders else expected[1] if expected else None
+        if not folders:
+            source = next((Path(r["source"]) for r in self.history if r["path"] == str(path)), source)
         self.heading.setText(source.name if source else self.lang("Сессия", "Session"))
         self.heading.setToolTip(str(source) if source else "")
         self.description.setToolTip("")
@@ -587,15 +721,17 @@ class Archive(QWidget):
         self.bar.reset()
         self.bar.setRange(0, 0)
         self.bar.show()
-        model = self.model.currentData()
-        config = replace(
-            self.defaults_config,
-            model=model,
-            jpeg_quality=self.quality.value(),
-            strict=self.defaults_config.strict and model != "auto",
-            device="cpu" if model == "heuristics" else self.defaults_config.device,
-        )
+        config = self.batch_config()
+        previous = self.batch
         self.batch = Batch(path, folders, expected, config)
+        self.batch.cache.remaining = number(self.settings, "cache", 192, 0, 1024) * 1024**2
+        if quick and previous and previous.report and previous.path == path and expected == (
+            previous.session_id, previous.source, previous.output
+        ):
+            self.batch.cache = previous.cache
+        self.batch.origin = source
+        if folders and archive_zip.is_zip(source):
+            self.kicker.setText(self.lang("РАСПАКОВКА ZIP", "EXTRACTING ZIP"))
         self.batch.quick = quick
         if quick:
             self.stop.hide()
@@ -623,6 +759,7 @@ class Archive(QWidget):
         self.bar.hide()
         b = self.batch
         if not b.error:
+            self.editor.source_name = b.origin.name
             self.editor.cache = b.cache
             self.editor.set_queue(b.path, b.session_id, b.report.review, b.rows)
             self.remember()
@@ -664,19 +801,27 @@ class Archive(QWidget):
         self.stop.hide()
         for path, key in self.completed:
             self.settings.remove(key)
-            self.editor.queue.pop(path, None)
+            pair = self.editor.queue.pop(path, None)
+            if pair:
+                self.settings.remove(self.editor.prefix + "deferred/" + pair[1]["id"])
         del self.editor.pending[: len(self.completed)]
         self.update_queue()
         self.ready()
+        if not error:
+            self.auto_export()
         if error and not isinstance(error, InterruptedError):
             self.lang.warn(self, error)
 
-    def update_queue(self):
+    def update_queue(self, *, rebuild=False):
         try:
             with Session(self.batch.path) as work:
                 if work.id != self.batch.session_id:
                     raise ValueError("replaced")
                 self.batch.snapshot(work)
+                if rebuild:
+                    b = self.batch
+                    self.editor.set_queue(b.path, b.session_id, b.report.review, b.rows)
+                self.summary_pending = False
         except Exception as exc:
             logging.getLogger(__name__).debug("Session refresh failed", exc_info=True)
             self.lang.warn(self, exc)
@@ -697,8 +842,8 @@ class Archive(QWidget):
         if r is None:
             return
         self.kicker.setText(t("ТЕКУЩАЯ СЕССИЯ", "CURRENT SESSION"))
-        self.heading.setText(b.source.name)
-        self.heading.setToolTip(str(b.source))
+        self.heading.setText(b.origin.name)
+        self.heading.setToolTip(str(b.origin))
         count = len(self.editor.queue)
         saved = r.saved
         self.description.setText(
@@ -718,6 +863,7 @@ class Archive(QWidget):
             if i.action.value in ("conflict", "failed", "skipped")
         ]
         models = ", ".join(sorted({i.model for i in r.items if i.model})) or "—"
+        models += f"   ·   JPEG {b.config.jpeg_quality}%" + (" ⚠" if b.config.jpeg_quality < 60 else "")
         switches = {t.message(d.code) for i in r.items for d in i.fallbacks}
         self.summary.setText(
             models
@@ -744,11 +890,11 @@ class Archive(QWidget):
             if started
             else t("Начать проверку", "Start review")
         )
+        self.gallery_btn.setVisible(bool(r.items))
         self.tools.show()
         self.saved_btn.setVisible(
             any(item.output and b.rows[item.source.name]["decision"] for item in r.items)
         )
-        self.undo_btn.setVisible(bool(b.last))
         self.folder_info.show()
         self.folder_info.setToolTip(str(b.output))
         self.folder_info.setText(
@@ -757,6 +903,90 @@ class Archive(QWidget):
         self.zip_btn.setVisible(bool(r.items))
         self.zip_btn.setEnabled(self.can_export())
         self.review.setVisible(bool(count))
+
+    def gallery(self):
+        if self.running() or self.editor.busy or not self.batch or not self.batch.report or not self.batch.report.items:
+            return
+        dialog = Gallery(self)
+        try:
+            if dialog.exec():
+                self.gallery_action(dialog.action, dialog.selection)
+        finally:
+            dialog.deleteLater()
+
+    def gallery_action(self, action, items):
+        b, e, t = self.batch, self.editor, self.lang
+        if action == "export":
+            self.create_zip(selection=items)
+            return
+        if action == "open":
+            item = items[0]
+            row = b.rows[item.source.name]
+            if item.status == Status.NEEDS_REVIEW:
+                self.settings.setValue(e.prefix + "current", row["id"])
+                self.show_review()
+            elif not item.output:
+                self.reopen(row["id"])
+            else:
+                saved = {i.source: (i, b.rows[i.source.name]) for i in b.report.items if i.output}
+                self.pages.setCurrentWidget(e)
+                e.view_saved(saved, list(saved).index(item.source))
+            return
+        title = {
+            "confirm": t("Подтвердить выбранные рамки?", "Confirm selected frames?"),
+            "full": t("Сохранить полные кадры?", "Save full frames?"),
+            "review": t("Вернуть на проверку?", "Return to review?"),
+        }[action]
+        message = t("Выбрано снимков", "Selected images") + f"  {len(items)}\n"
+        if action == "confirm":
+            message += t("Будут применены черновики или предложения модели. Возможна потеря полей.",
+                         "Drafts or proposed crops will be saved. Margins may be lost.")
+        else:
+            message += t("Готовые результаты переместятся в резервную папку.",
+                         "Existing results will be moved to a backup folder.")
+        if not approve(self, title, message, t("Продолжить", "Continue")):
+            return
+        plan = []
+        try:
+            for item in items:
+                row = b.rows[item.source.name]
+                bounds = None
+                if action == "confirm":
+                    w, h = item.source_size
+                    bounds = e.read_draft(e.draft_key(row), item.bounds, w, h)
+                    if bounds == (0, 0, w, h):
+                        bounds = None
+                plan.append((item, row, bounds))
+        except ValueError as exc:
+            t.warn(self, exc)
+            return
+        completed = []
+
+        def apply(session, progress):
+            if session.snapshot() != b.report:
+                raise ValueError("Decision changed")
+            session._review_cache = b.cache
+            for index, (item, row, bounds) in enumerate(plan, 1):
+                if item.status != Status.NEEDS_REVIEW:
+                    session.reopen(row["id"], row["output_sha256"])
+                if action != "review":
+                    session.confirm(row["id"], bounds)
+                completed.append(row)
+                progress(index, len(plan))
+
+        error = SessionProgress(self, title, b.path, b.session_id, apply).run()
+        for row in completed:
+            key = e.draft_key(row)
+            self.settings.remove(e.prefix + "deferred/" + row["id"])
+            if action == "review" and row["record"]["bounds"]:
+                self.settings.setValue(key, json.dumps(row["record"]["bounds"]))
+            else:
+                self.settings.remove(key)
+        self.update_queue(rebuild=True)
+        if not error:
+            self.auto_export()
+        if error and not isinstance(error, InterruptedError):
+            t.warn(self, error)
 
     def show_saved(self):
         b = self.batch
@@ -768,9 +998,6 @@ class Archive(QWidget):
         if saved:
             self.pages.setCurrentWidget(self.editor)
             self.editor.view_saved(saved)
-
-    def undo_last(self):
-        self.reopen(self.batch.last)
 
     def reopen(self, file_id):
         b = self.batch
@@ -801,8 +1028,8 @@ class Archive(QWidget):
         e = self.editor
         e.queue[item.source] = (item, b.rows[item.source.name])
         e.pending = [item.source] + [path for path in (e.pending or e.queue) if path != item.source]
-        bounds = row["record"]["bounds"]
-        if e.saved_items and e.files[e.index] == item.source and e.canvas.bounds:
+        bounds = row["record"]["bounds"] or item.bounds
+        if self.pages.currentWidget() == e and e.saved_items and e.files[e.index] == item.source and e.canvas.bounds:
             bounds = e.canvas.bounds
         self.settings.setValue(e.draft_key(row), json.dumps(bounds))
         self.settings.setValue(e.prefix + "current", file_id)
@@ -810,11 +1037,11 @@ class Archive(QWidget):
         self.render()
         self.show_review()
 
-    def totals(self, *, archive=False, size=None):
+    def totals(self, *, archive=False, size=None, selection=None):
         t = self.lang
         entries = [
             item
-            for item in self.batch.report.items
+            for item in (self.batch.report.items if selection is None else selection)
             if item.output or (archive and item.action.value in ("withheld", "skipped"))
         ]
         crops = sum(item.status == Status.CROPPED for item in entries)
@@ -839,41 +1066,49 @@ class Archive(QWidget):
             item.action.value in ("failed", "conflict") for item in self.batch.report.items
         )
 
-    def create_zip(self):
+    def auto_export(self):
+        if (self.settings.value("auto_zip", False, type=bool) and not self.editor.queue
+                and self.can_export() and not self.summary_pending
+                and all(i.output or i.status == Status.UNCHANGED for i in self.batch.report.items)):
+            self.create_zip(automatic=True)
+
+    def create_zip(self, *, selection=None, automatic=False):
         t = self.lang
         batch = self.batch
         title = self.zip_btn.text()
-        pending = bool(self.editor.queue) or any(
-            item.status == Status.NOT_FOUND for item in batch.report.items
-        )
-        preview = t("Оценка для ZIP", "ZIP estimate") + "  ·  " + self.totals(archive=True)
+        entries = batch.report.items if selection is None else selection
+        ids = None if selection is None else {batch.rows[i.source.name]["id"] for i in entries}
+        pending = any(i.status in (Status.NOT_FOUND, Status.NEEDS_REVIEW) for i in entries)
+        preview = t("Оценка для ZIP", "ZIP estimate") + "  ·  " + self.totals(archive=True, selection=selection)
         if pending:
             preview += "\n\n" + t(
                 "Непроверенные файлы будут добавлены в архив в исходном виде.",
                 "Unreviewed files will be included in their original form.",
             )
-        if not approve(
-            self,
-            title,
-            preview,
-            t("Продолжить", "Continue"),
-        ):
-            return
-        name, _ = QFileDialog.getSaveFileName(
-            self,
-            title,
-            str(batch.output.parent / (batch.output.name + ".zip")),
-            "ZIP (*.zip)",
-            options=PICKER_OPTIONS | QFileDialog.DontConfirmOverwrite,
-        )
-        if not name:
-            return
-        target = Path(name if name.lower().endswith(".zip") else name + ".zip")
+        target = batch.output.parent / (batch.output.name + ".zip")
+        if automatic:
+            if pending:
+                return
+            base = target.stem
+            index = 1
+            while target.exists() or target.is_symlink():
+                index += 1
+                target = target.with_name(f"{base}_{index}.zip")
+        else:
+            if not approve(self, title, preview, t("Продолжить", "Continue")):
+                return
+            name, _ = QFileDialog.getSaveFileName(
+                self, title, str(target), "ZIP (*.zip)",
+                options=PICKER_OPTIONS | QFileDialog.DontConfirmOverwrite,
+            )
+            if not name:
+                return
+            target = Path(name if name.lower().endswith(".zip") else name + ".zip")
 
         def export(session, progress):
             if session.snapshot() != batch.report:
                 raise ValueError("Decision changed")
-            session.export_zip(target, include_originals=pending, progress=progress)
+            session.export_zip(target, include_originals=pending, progress=progress, file_ids=ids)
 
         error = SessionProgress(self, title, batch.path, batch.session_id, export).run()
         if error is None:
@@ -884,7 +1119,7 @@ class Archive(QWidget):
                 + "\n"
                 + str(target)
                 + "\n"
-                + self.totals(archive=True, size=target.stat().st_size),
+                + self.totals(archive=True, selection=selection, size=target.stat().st_size),
             )
         elif not isinstance(error, InterruptedError):
             t.warn(self, error)
@@ -909,6 +1144,20 @@ class Archive(QWidget):
         self.editor.review()
 
     def closeEvent(self, event):
+        if self.batches.active or self.batches.pending:
+            t = self.lang
+            if not approve(self, t("Остановить очередь?", "Stop the queue?"),
+                           t("Ожидающие задания будут удалены. Начатые сессии останутся.",
+                             "Waiting jobs will be discarded. Started sessions will remain."),
+                           t("Остановить", "Stop")):
+                event.ignore()
+                return
+            self.batches.cancel_waiting()
+            if self.batches.active:
+                self.batches.active.requestInterruption()
+                event.ignore()
+                self.open_batches()
+                return
         if self.running():
             self.cancel()
             event.ignore()
@@ -919,7 +1168,12 @@ class Archive(QWidget):
                 )
             )
             return
+        self.batches.hide()
+        if not self.isFullScreen():
+            self.settings.setValue("geometry", self.saveGeometry())
+        self.settings.sync()
         self.editor.loader.wait()
+        self.editor.stop_previews()
         super().closeEvent(event)
 
     def theme(self):
@@ -955,9 +1209,12 @@ class Archive(QWidget):
         if not self.batch and not self.history:
             self.cover_image()
         self.toggle.setText("☼" if self.dark else "☾")
+        compact = self.screen().availableGeometry().height() < 900
+        font_size = 13 if compact else 15
+        padding = 6 if compact else 10
         self.setStyleSheet(f"""
             Archive,QDialog,QMessageBox {{background:{bg}}}
-            QWidget {{color:{fg};font:15px 'Adwaita Sans','Segoe UI';}}
+            QWidget {{color:{fg};font:{font_size}px 'Adwaita Sans','Segoe UI';}}
             #card,#rail,QComboBox,QSpinBox,QLineEdit,QComboBox QAbstractItemView {{background:{panel};border:1px solid {edge};border-radius:14px}}
             QFileDialog, QFileDialog QToolButton, QFileDialog QHeaderView::section,
             QFileDialog QMenu, QFileDialog QAbstractItemView, QPlainTextEdit {{
@@ -969,13 +1226,16 @@ class Archive(QWidget):
             QFileDialog QToolButton:disabled {{color:{muted}}}
             QFileDialog QLineEdit {{selection-background-color:{accent};selection-color:{ink}}}
             QToolTip {{color:{fg};background:{panel};border:1px solid {edge};padding:5px}}
+            QTabWidget::pane,QPlainTextEdit {{background:{panel};border:1px solid {edge}}}
+            QTabBar::tab {{background:{bg};padding:8px}}
+            QTabBar::tab:selected {{color:{accent};background:{panel}}}
             #rail {{border-radius:0}}
             #cover {{background:{bg};border-radius:12px}}
             #title {{font:36px 'DejaVu Serif','Georgia'}}
             #heading {{font:22px 'DejaVu Serif','Georgia'}}
             #muted {{color:{muted};font-size:14px}}
             #accent {{color:{accent};font-size:13px;font-weight:600}}
-            QPushButton,QLineEdit,QSpinBox,QComboBox {{background:{panel};padding:10px;border:1px solid {edge};border-radius:9px}}
+            QPushButton,QLineEdit,QSpinBox,QComboBox {{background:{panel};padding:{padding}px;border:1px solid {edge};border-radius:9px}}
             QPushButton#link,QPushButton#tool {{background:transparent;border:1px solid transparent;color:{accent}}}
             QPushButton#tool {{font-size:23px;padding:8px}}
             QComboBox::drop-down {{border:0;width:24px}}
@@ -1019,6 +1279,9 @@ def main(session=None, config=None, profile=None, *, smoke=False) -> int:
         return 0
     if session:
         win.start(Path(session).absolute(), expected=expected, quick=True)
+    elif win.history and win.settings.value("restore", False, type=bool):
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(0, win.latest)
     return app.exec()
 
 

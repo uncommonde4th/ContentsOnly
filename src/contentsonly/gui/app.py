@@ -803,7 +803,7 @@ class DocumentScannerApp:
             messagebox.showwarning("Пропущено", f"Файл уже существует: {target.name}")
             return
         if full_frame:
-            saved = manager.save_full_frame(target, overwrite)
+            saved = manager.save_full_frame(target, overwrite, jpeg_quality=self.manual_crop_compression_var.get())
         else:
             saved = manager.save_crop(target, self.manual_crop_compression_var.get(), overwrite)
         if not saved:
